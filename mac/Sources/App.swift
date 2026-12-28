@@ -2,7 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import ServiceManagement
 
-final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     private let core = Core(helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/fwoop"))
     private lazy var computers = Computers(core: core)
     private lazy var pairing = PairWindow(core: core)
@@ -10,7 +10,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem!
     private var icon: MenuIcon!
     private var rows: [String: NSMenuItem] = [:]
-    private var menuOpen = false
+    private var menuOpen = false, menuBlocked = false
     private var inbox: URL?
     private var peers: [String] { computers.names }
     private var problem: String? { didSet { showState() } }
@@ -50,10 +50,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tiles.start()
         pane.names = { [weak self] in self?.peers ?? [] }
         pane.onSend = { [weak self] name, what in
+            let failed = { [weak self] in self?.pane.giveBack(what, for: name); return }
             switch what {
-            case .files(let f): self?.send(f, to: name)
-            case .note(let s): self?.transfer(["send", "--text", "--to", name], input: s, to: name)
-            case .clipboard(let s): self?.transfer(["send", "--clipboard", "--to", name], input: s, to: name)
+            case .files(let f): self?.send(f, to: name, failed: failed)
+            case .note(let s): self?.transfer(["send", "--text", "--to", name], input: s, to: name, failed: failed)
+            case .clipboard(let s): self?.transfer(["send", "--clipboard", "--to", name], input: s, to: name, failed: failed)
             }
         }
         let mods = controlKey | optionKey
@@ -114,8 +115,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func computersChanged(list changed: Bool) {
         showState()
         guard menuOpen, let menu = item.menu else { return }
-        if changed { return menuNeedsUpdate(menu) }
+        if changed || menuBlocked != computers.blocked { menuNeedsUpdate(menu) }
         for c in computers.all { rows[c.name]?.attributedTitle = computers.title(c) }
+        menu.update() // Grays out or brings back what depends on being able to connect.
     }
 
     // MARK: Moving things
@@ -137,11 +139,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         icon.moving = false
     }
 
-    private func send(_ files: [String], to name: String) {
-        transfer(["send", "--to", name, "--"] + files, to: name)
+    private func send(_ files: [String], to name: String, failed: @escaping () -> Void = {}) {
+        transfer(["send", "--to", name, "--"] + files, to: name, failed: failed)
     }
 
-    private func transfer(_ args: [String], input: String? = nil, to name: String) {
+    private func transfer(_ args: [String], input: String? = nil, to name: String, failed: @escaping () -> Void = {}) {
         favourite = name
         showState()
         started(with: name)
@@ -155,6 +157,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.toast.show("Sent to \(name)", skipped == 0 ? what : "\(what). Skipped \(skipped) link\(skipped == 1 ? "" : "s").", seconds: 3)
             case .failure(let e):
                 self?.toast.show("Didn't send", e.localizedDescription, symbol: "exclamationmark.triangle")
+                failed()
             }
         }
     }
@@ -217,7 +220,18 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     func menuDidClose(_ menu: NSMenu) { menuOpen = false }
 
+    /// Grays out what can't work now. The shortcuts still try, and then say what's wrong.
+    func validateMenuItem(_ i: NSMenuItem) -> Bool {
+        switch i.action {
+        case #selector(pasteFromOther): return favourite.map(computers.usable) ?? false
+        case #selector(openPane): return peers.contains(where: computers.usable)
+        case #selector(chooseFiles(_:)): return (i.representedObject as? String).map(computers.usable) ?? false
+        default: return true
+        }
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
+        menuBlocked = computers.blocked
         menu.removeAllItems()
         rows = [:]
         func add(_ title: String, _ action: Selector?, key: String = "", mods: NSEvent.ModifierFlags = [], value: Any? = nil, to m: NSMenu? = nil) {
@@ -228,6 +242,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (m ?? menu).addItem(i)
         }
         if let problem { add(problem, nil); menu.addItem(.separator()) }
+        if menuBlocked { add("Allow Local Network…", #selector(allowNetwork)); menu.addItem(.separator()) }
         if let favourite {
             add("Paste from \(favourite)", #selector(pasteFromOther), key: "v", mods: [.control, .option])
             add("Write…", #selector(openPane), key: "n", mods: [.control, .option])
@@ -323,6 +338,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard a.runModal() == .alertFirstButtonReturn else { return }
         _ = NSPasteboard.general.string(forType: .string)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Pasteboard") { NSWorkspace.shared.open(url) }
+    }
+
+    /// macOS has no link straight to its Local Network page, so this opens the one above it.
+    @objc private func allowNetwork() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension") { NSWorkspace.shared.open(url) }
+        toast.show("Choose Local Network, then switch on Fwoop", "If it's already on, switch it off and on again.", symbol: "network", seconds: 12)
     }
 
     @objc private func allowAutoPaste() {

@@ -44,6 +44,8 @@ Run all of these after changing `core/`. Everything works with Apple's command l
   code running out, and closes itself only after a success. Each result also gets a notification.
 - **Never press ⌘V in the wrong place.** Only in the app the paste was asked from, and only within 5 seconds.
   Everything must still work without the Accessibility permission: it waits on the clipboard.
+- **Gray out only what can't work.** A blocked network doesn't matter to a computer that also has SSH. Shortcuts still
+  try, and then give the reason. Never lose what someone wrote because it didn't send.
 - **The icon tells the truth.** Its warning clears by itself once the problem is gone. Check any change to it at
   18 by 18, in light and dark: stripes need thick bars and thin gaps to still look like an F.
 - **Say the real reason.** A blocked network, a refused connection and a wrong code are different messages.

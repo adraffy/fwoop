@@ -33,6 +33,9 @@ The menu bar icon shows how things are:
 | F with moving lines | Something is being sent, or just arrived. While sending, the other computer's name is beside it. |
 | F with ! | Something's wrong, such as macOS blocking the local network. Point at the icon to see what. |
 
+If macOS is blocking the local network, the menu grays out what can't work and offers **Allow Local Network**.
+Computers that are also set up for SSH stay usable. A note that doesn't send comes back, so you don't lose it.
+
 If macOS won't let Fwoop use Downloads, files go to a `Fwoop` folder in your home folder instead. That's
 normal for files sent over SSH, because macOS usually keeps SSH logins out of Downloads.
 

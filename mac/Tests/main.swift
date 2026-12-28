@@ -115,9 +115,15 @@ case "$*" in
 esac
 """.write(to: pretend, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: pretend.path)
+let pretendSSH = root.appendingPathComponent("pretend-ssh")
+try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"MacBook\",\"ssh\":\"me@book\",\"why\":\"Allow Fwoop in Local Network settings\"}]}'\n".write(to: pretendSSH, atomically: true, encoding: .utf8)
+try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: pretendSSH.path)
 let fenced = Computers(core: Core(helper: pretend, environment: ["ASKED": asked]))
-fenced.recheckAfter = 0.3; fenced.check(); wait { fenced.blocked }; let wasBlocked = fenced.blocked
+fenced.recheckAfter = 1; fenced.check(); wait { fenced.blocked }; let wasBlocked = fenced.blocked
+let offWhileBlocked = !fenced.usable("MacBook"), sshStill = Computers(core: Core(helper: pretendSSH)); sshStill.check(); wait { sshStill.blocked }
+check("a blocked computer is off limits, unless there's SSH to fall back on", offWhileBlocked && sshStill.blocked && sshStill.usable("MacBook") && !sshStill.usable("nobody"))
 wait { !fenced.blocked }
+check("and usable again once it's allowed", fenced.usable("MacBook"))
 check("a blocked network is noticed, and clears itself once it's allowed", wasBlocked && !fenced.blocked && fenced.all.map { fenced.describe($0) } == ["Reachable"])
 try! FileManager.default.removeItem(atPath: asked)
 fenced.recheckAfter = 60; fenced.check(); wait { fenced.blocked }; let blockedAgain = fenced.blocked
@@ -217,6 +223,14 @@ check("quitting the app stops its helper", gone)
 save(Tiles.stack(["Mac mini", "Neo's Windows PC in the office"]) { _, _ in }, "tiles", dark: false)
 save(ToastView(title: "Quarterly report final version 3.pdf", detail: "From MacBook. Drag it out, or click to see it.", files: [URL(fileURLWithPath: image)], symbol: ""), "toast", dark: false)
 save(ToastView(title: "Didn't send", detail: "can't reach MacBook: not found on this network", files: [], symbol: "exclamationmark.triangle"), "toast-error", dark: true)
+let writing = PastePane(); writing.names = { ["MacBook"] }; writing.refresh(selected: nil); writing.panel.alphaValue = 0
+var sent: PastePane.Item?; writing.onSend = { sent = $1 }
+func button(_ v: NSView) -> NSButton? { (v as? NSButton).flatMap { $0.title == "Send" ? $0 : nil } ?? v.subviews.lazy.compactMap(button).first }
+writing.fill("a long note"); button(writing.panel.contentView!)?.performClick(nil)
+let emptied = writing.draft.isEmpty; if let sent { writing.giveBack(sent, for: "MacBook") }
+check("a note that didn't send comes back", emptied && writing.draft == "a long note" && writing.panel.isVisible)
+writing.fill("another"); if let sent { writing.giveBack(sent, for: "MacBook") }
+check("without losing what you've written since", writing.draft == "a long note\n\nanother"); writing.panel.close()
 let pane = PastePane(); pane.names = { ["Mac mini", "Windows PC"] }; pane.refresh(selected: "Windows PC")
 pane.fill("Groceries\nmilk\neggs"); let v = pane.panel.contentView!; pane.panel.contentView = nil
 save(v, "pane", dark: false)

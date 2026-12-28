@@ -18,6 +18,9 @@ final class Computers {
     /// True if macOS is keeping Fwoop off the local network.
     var blocked: Bool { all.contains { status[$0.name] == .blocked } }
 
+    /// False only when nothing can get through: macOS is blocking the network and there's no SSH to fall back on.
+    func usable(_ name: String) -> Bool { all.contains { $0.name == name && ($0.ssh || status[name] != .blocked) } }
+
     init(core: Core) { self.core = core }
 
     /// Reads the list, which is quick.
@@ -58,7 +61,7 @@ final class Computers {
         switch status[c.name] ?? .checking {
         case .checking: return "Checking…"
         case .reachable: return "Reachable"
-        case .blocked: return "Blocked: allow Fwoop in Local Network settings"
+        case .blocked: return c.ssh ? "Blocked by macOS, will try SSH" : "Blocked by macOS"
         case .away: return c.ssh ? "Not found, will try SSH" : "Not found"
         }
     }
