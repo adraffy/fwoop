@@ -17,14 +17,34 @@ func wait(_ seconds: Double = 8, _ done: () -> Bool) {
     while !done() && Date() < end { RunLoop.main.run(mode: .default, before: Date() + 0.02) }
 }
 let find = String(Int.random(in: 20000...40000))
-func computer(_ n: String) -> Core {
-    Core(helper: helper, environment: ["FWOOP_HOME": root.appendingPathComponent(n).path, "FWOOP_PORT": String(Int.random(in: 41000...60000)), "FWOOP_FIND_PORT": find])
+func computer(_ n: String, more: [String: String] = [:]) -> Core {
+    Core(helper: helper, environment: more.merging(["FWOOP_HOME": root.appendingPathComponent(n).path, "FWOOP_PORT": String(Int.random(in: 41000...60000)), "FWOOP_FIND_PORT": find]) { $1 })
 }
 func run(_ c: Core, _ a: [String], _ input: String? = nil) -> (JSON, String) {
     var out: Result<JSON, Error>?
     c.run(a, input: input) { out = $0 }
     wait { out != nil }
     switch out { case .success(let j)?: return (j, ""); case .failure(let e)?: return ([:], e.localizedDescription); case nil: return ([:], "timed out") }
+}
+
+/// Draws a view into a picture. With `keep`, it stays in the window it belongs to.
+func save(_ v: NSView, _ name: String, dark: Bool, keep: Bool = false) {
+    let look = NSAppearance(named: dark ? .darkAqua : .aqua)
+    var temporary: NSWindow?
+    if keep { v.window?.appearance = look } else {
+        temporary = NSWindow(contentRect: v.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        temporary?.appearance = look
+        temporary?.contentView = v
+    }
+    v.layoutSubtreeIfNeeded()
+    guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+    if keep, let context = NSGraphicsContext(bitmapImageRep: rep) { // The window draws its own background, so add one.
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = context
+        look?.performAsCurrentDrawingAppearance { NSColor.windowBackgroundColor.setFill(); v.bounds.fill() }
+        NSGraphicsContext.restoreGraphicsState()
+    }
+    v.cacheDisplay(in: v.bounds, to: rep)
+    try? rep.representation(using: .png, properties: [:])?.write(to: pictures.appendingPathComponent("\(name).png"))
 }
 
 // Clipboards
@@ -44,20 +64,64 @@ check("turns a copied picture into a PNG file", image.hasSuffix(".png") && NSIma
 board.clearContents()
 check("an empty clipboard is empty", Clipboard.read(board).isEmpty)
 
-// Pairing, with a dialog open the way the app does it
+// Pairing, with the real window and with the helper already running on both, as in the app
 let a = computer("a"), b = computer("b")
 _ = run(a, ["name", "Mac mini"]); _ = run(b, ["name", "MacBook"])
-var closedItself = false, closedWhileOpen = false, joined = ""
-a.run(["pair"], event: { e in
-    guard let code = e["code"] as? String else { return }
-    b.run(["pair", "--", code]) { r in if case .success(let j) = r { joined = j["name"] as? String ?? "" } }
-    let end = Date() + 8 // Stands in for the open code window.
-    while !closedItself && Date() < end { RunLoop.main.run(mode: .modalPanel, before: Date() + 0.02) }
-    closedWhileOpen = closedItself // Before the loop above ends, not after.
-}) { _ in closedItself = true }
-wait { closedItself && !joined.isEmpty }
-check("the code window can close itself", closedWhileOpen)
-check("both Macs finish pairing", joined == "Mac mini", joined)
+var ready = 0
+for c in [a, b] {
+    c.onEvent = { if $0["event"] as? String == "ready" { ready += 1 } }
+    c.start(name: "ignored")
+}
+wait { ready == 2 }
+let wa = PairWindow(core: a), wb = PairWindow(core: b)
+var pairedA = "", pairedB = "", failedA: [String] = [], failedB: [String] = []
+wa.onPaired = { pairedA = $0 }; wb.onPaired = { pairedB = $0 }
+wa.onFailed = { failedA.append($0) }; wb.onFailed = { failedB.append($0) }
+(wa.closeAfter, wb.closeAfter) = (0.5, 0.5)
+wa.begin(); wb.begin()
+let hasCode = { (w: PairWindow) in w.waiting.stringValue.hasPrefix("Waiting") }
+wait { hasCode(wa) && hasCode(wb) }
+check("the window says it's waiting, and how long is left", wa.waiting.stringValue.hasPrefix("Waiting for the other computer… 3:00") || wa.waiting.stringValue.hasPrefix("Waiting for the other computer… 2:5"), wa.waiting.stringValue)
+let first = wa.waiting.stringValue
+wait(3) { wa.waiting.stringValue != first }
+check("the time left counts down", wa.waiting.stringValue != first)
+save(wa.window.contentView!, "pair-waiting", dark: false, keep: true)
+wb.field.stringValue = wb.code.stringValue; wb.pair()
+check("your own code is explained, not tried", wb.progress.stringValue.contains("own code") && failedB.isEmpty)
+wb.field.stringValue = "00000-00000"; wb.pair()
+check("the window says it's looking", wb.progress.stringValue.hasPrefix("Looking") && !wb.field.isEnabled, wb.progress.stringValue)
+wait(15) { !failedB.isEmpty }
+check("a wrong code is explained, and you can try again", wb.progress.stringValue.contains("didn't work") && wb.field.isEnabled && !wb.paired, wb.progress.stringValue)
+wait(2) { wa.waiting.stringValue.contains("wrong code") }
+check("the other window mentions the wrong code and keeps waiting", wa.waiting.stringValue.contains("4 tries left") && wa.waiting.stringValue.contains("Waiting"), wa.waiting.stringValue)
+save(wb.window.contentView!, "pair-wrong", dark: true, keep: true)
+wb.field.stringValue = " \(wa.code.stringValue.lowercased())\n"; wb.pair()
+wait(15) { !pairedA.isEmpty && !pairedB.isEmpty }
+check("both windows show success before closing", pairedA == "MacBook" && pairedB == "Mac mini" && wa.result.stringValue == "Paired with MacBook" && wb.result.stringValue == "Paired with Mac mini", "\(pairedA) / \(pairedB)")
+save(wb.window.contentView!, "pair-done", dark: false, keep: true)
+check("a success isn't also called a failure", failedA.isEmpty && failedB.count == 1, "\(failedA) \(failedB)")
+let list = Computers(core: a); var states: [String] = []
+list.onChange = { _ in states.append(list.all.map { list.describe($0) }.joined()) }
+list.check(); wait { states.last == "Reachable" }
+check("the menu goes from checking to reachable", states.first == "Checking…" && states.last == "Reachable", "\(states)")
+let brief = PairWindow(core: computer("c", more: ["FWOOP_CODE_SECONDS": "1"])); var ranOut = ""
+brief.onFailed = { ranOut = $0 }; brief.begin(); wait { !ranOut.isEmpty }
+check("a code that runs out says so, and the window stays", ranOut.contains("ran out") && brief.waiting.stringValue.contains("ran out") && !brief.paired, ranOut)
+save(brief.window.contentView!, "pair-ran-out", dark: false, keep: true)
+let left = { () -> Int in
+    let p = Process(), out = Pipe(); p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep"); p.arguments = ["-P", "\(getpid())", "-f", "fwoop pair"]; p.standardOutput = out
+    try! p.run(); p.waitUntilExit(); return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n").count
+}
+wa.window.alphaValue = 0; wa.window.orderBack(nil) // Only a window that's open can close, so open it unseen.
+wa.begin(); wait { hasCode(wa) }; let live = left()
+wa.window.close(); wait(3) { left() == 0 }
+check("closing the window ends its code", live == 1 && left() == 0, "\(live) then \(left())")
+
+// Shortcuts such as ⌘V only work in a menu bar app if there's an Edit menu to carry them.
+final class Catcher: NSObject, NSApplicationDelegate { var pasted = false; @objc func paste(_ s: Any?) { pasted = true } }
+let catcher = Catcher(); app.delegate = catcher; app.mainMenu = EditMenu.make()
+let press = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0, context: nil, characters: "v", charactersIgnoringModifiers: "v", isARepeat: false, keyCode: 9)!
+check("⌘V reaches text fields", app.mainMenu!.performKeyEquivalent(with: press) && catcher.pasted)
 
 // The app on "MacBook"
 var events: [JSON] = []
@@ -65,8 +129,6 @@ b.onEvent = { e in
     events.append(e)
     if e["event"] as? String == "clipboard_wanted", let id = e["id"] { b.reply(Clipboard.read(board).merging(["id": id]) { $1 }) }
 }
-b.start(name: "ignored")
-wait { events.contains { $0["event"] as? String == "ready" } }
 var (j, why) = run(a, ["send", "--to", "MacBook", "--", folder.path, plain.path])
 check("sends a folder, and a file with an awkward name", (j["names"] as? [String]) == ["My Folder", "--json"], why)
 wait { events.contains { $0["event"] as? String == "received" } }
@@ -82,20 +144,11 @@ check("copy a picture, paste a PNG", (j["paths"] as? [String])?.first?.hasSuffix
 check("a note arrives as a file", (j["names"] as? [String]) == ["Groceries.txt"], why)
 
 // Quitting
-b.stop(); var gone = false
+a.stop(); b.stop(); var gone = false
 wait { let r = run(a, ["peers", "--check"]).0["peers"] as? [JSON]; gone = r?.first?["via"] is NSNull; return gone }
 check("quitting the app stops its helper", gone)
 
 // Pictures
-func save(_ v: NSView, _ name: String, dark: Bool) {
-    let w = NSWindow(contentRect: v.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-    w.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-    w.contentView = v
-    v.layoutSubtreeIfNeeded()
-    guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
-    v.cacheDisplay(in: v.bounds, to: rep)
-    try? rep.representation(using: .png, properties: [:])?.write(to: pictures.appendingPathComponent("\(name).png"))
-}
 save(Tiles.stack(["Mac mini", "Neo's Windows PC in the office"]) { _, _ in }, "tiles", dark: false)
 save(ToastView(title: "Quarterly report final version 3.pdf", detail: "From MacBook. Drag it out, or click to see it.", files: [URL(fileURLWithPath: image)], symbol: ""), "toast", dark: false)
 save(ToastView(title: "Didn't send", detail: "can't reach MacBook: not found on this network", files: [], symbol: "exclamationmark.triangle"), "toast-error", dark: true)

@@ -11,20 +11,6 @@ final class PaneText: NSTextView {
     override func paste(_ sender: Any?) {
         if let files = Clipboard.read()["files"] as? [String] { onAttach(files) } else { pasteAsPlainText(sender) }
     }
-    // Menu bar apps have no Edit menu, so the usual shortcuts need a hand.
-    override func performKeyEquivalent(with e: NSEvent) -> Bool {
-        guard e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else { return super.performKeyEquivalent(with: e) }
-        switch e.charactersIgnoringModifiers {
-        case "v": paste(nil)
-        case "c": copy(nil)
-        case "x": cut(nil)
-        case "a": selectAll(nil)
-        case "z": undoManager?.undo()
-        case "w": window?.close()
-        default: return super.performKeyEquivalent(with: e)
-        }
-        return true
-    }
     override func cancelOperation(_ sender: Any?) { window?.close() }
 }
 

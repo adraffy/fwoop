@@ -1,8 +1,9 @@
 //! Introducing two computers, once. After this they recognise each other's keys anywhere.
-use crate::config::{Home, Peer};
+use crate::config::{Home, Identity, Peer};
 use crate::wire::{self, Msg};
 use crate::{lan, secure, ssh};
 use anyhow::{anyhow, bail, Result};
+use std::collections::HashSet;
 use sha2::Sha256;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,6 +14,13 @@ const ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const LEN: usize = 10; // 50 bits: far too many to guess while the code is live.
 const LIFETIME: Duration = Duration::from_secs(180);
 const TRIES: usize = 5;
+const LOOK_FOR: Duration = Duration::from_secs(8);
+
+/// Tests can make codes run out sooner, but nothing can make them last longer.
+fn lifetime() -> Duration {
+    let set = std::env::var("FWOOP_CODE_SECONDS").ok().and_then(|s| s.parse().ok()).map(Duration::from_secs);
+    set.map_or(LIFETIME, |s| s.min(LIFETIME))
+}
 
 fn new_code() -> Result<String> {
     Ok(lan::random::<LEN>()?.iter().map(|b| ALPHABET[(b % 32) as usize] as char).collect())
@@ -43,24 +51,31 @@ fn stretch(code: &str) -> [u8; 32] {
     pbkdf2::pbkdf2_hmac_array::<Sha256, 32>(code.as_bytes(), b"fwoop-pair-v1", 200_000)
 }
 
+/// What to tell someone who is showing a code.
+pub enum Showing<'a> {
+    Code { code: &'a str, seconds: u64 },
+    WrongCode { left: usize },
+}
+
 /// Shows a code and waits for the other computer to use it.
-pub fn show(home: &Home, on_code: impl FnOnce(&str)) -> Result<Peer> {
+pub fn show(home: &Home, tell: impl Fn(Showing)) -> Result<Peer> {
     let id = home.identity()?;
     let code = new_code()?;
     let psk = stretch(&code);
     let listener = lan::listen(0)?;
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
+    std::fs::write(home.dir.join("pairing-port"), port.to_string())?;
     let done = Arc::new(AtomicBool::new(false));
     let d = done.clone();
     std::thread::spawn(move || lan::answer_searches(lan::Answer::Pairing, port, || d.load(Ordering::Relaxed)));
-    on_code(&pretty(&code));
+    tell(Showing::Code { code: &pretty(&code), seconds: lifetime().as_secs() });
 
     let start = Instant::now();
     let mut tries = 0;
     let out = loop {
-        if start.elapsed() > LIFETIME {
-            break Err(anyhow!("the code expired; run `fwoop pair` for a new one"));
+        if start.elapsed() > lifetime() {
+            break Err(anyhow!("nobody used the code within {} minutes, so it ran out", LIFETIME.as_secs() / 60));
         }
         let Ok((tcp, _)) = listener.accept() else {
             std::thread::sleep(Duration::from_millis(50));
@@ -79,8 +94,9 @@ pub fn show(home: &Home, on_code: impl FnOnce(&str)) -> Result<Peer> {
             Err(_) => {
                 tries += 1;
                 if tries >= TRIES {
-                    break Err(anyhow!("too many wrong tries; run `fwoop pair` for a new code"));
+                    break Err(anyhow!("too many wrong tries, so the code stopped working"));
                 }
+                tell(Showing::WrongCode { left: TRIES - tries });
             }
         }
     };
@@ -92,27 +108,55 @@ pub fn show(home: &Home, on_code: impl FnOnce(&str)) -> Result<Peer> {
 pub fn enter(home: &Home, code: &str) -> Result<Peer> {
     let psk = stretch(&clean(code)?);
     let id = home.identity()?;
-    let found = lan::find_pairing(Duration::from_millis(1500))?;
-    if found.is_empty() {
-        bail!("no computer is showing a code on this network");
-    }
-    for addr in found {
-        let secret = hex::encode(lan::random::<32>()?);
-        let attempt = || -> Result<(String, String)> {
-            let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
-            let (mut c, key) = secure::pair_dial(tcp, &id.private, &psk)?;
-            wire::send(&mut c, &Msg::Pair { name: home.name()?, key: id.public.clone(), secret: secret.clone() })?;
-            std::io::Write::flush(&mut c)?;
-            match wire::recv(&mut c)? {
-                Msg::Paired { name, .. } => Ok((name, key)),
-                _ => bail!("unexpected answer"),
+    // This computer may be showing a code of its own, which isn't the one we want.
+    let own: Option<u16> = std::fs::read_to_string(home.dir.join("pairing-port")).ok().and_then(|p| p.trim().parse().ok());
+    let start = Instant::now();
+    let (mut tried, mut wrong, mut unreachable) = (HashSet::new(), false, None);
+    loop {
+        // Keep looking for a while: the other code may not be up yet, or macOS may be asking about the network.
+        let found = lan::find_pairing(Duration::from_millis(700));
+        let late = start.elapsed() > LOOK_FOR;
+        for addr in found.as_deref().unwrap_or_default() {
+            if tried.contains(&addr.port()) || (Some(addr.port()) == own && lan::is_mine(addr.ip())) {
+                continue;
             }
-        };
-        if let Ok((name, key)) = attempt() {
-            return home.save_peer(Peer { name, key, secret, last_addr: None, ssh: None, ssh_command: None });
+            let tcp = match TcpStream::connect_timeout(addr, Duration::from_secs(2)) {
+                Ok(t) => t,
+                Err(e) => {
+                    unreachable = Some(e);
+                    continue;
+                }
+            };
+            // Each try counts against the code. A computer on both Wi-Fi and Ethernet answers from two
+            // addresses, but its port is the same random number on both, so try each port once.
+            tried.insert(addr.port());
+            match introduce(home, &id, tcp, &psk) {
+                Ok(peer) => return Ok(peer),
+                Err(_) => wrong = true,
+            }
+        }
+        if wrong {
+            bail!("that code didn't work; check it, or get a new one");
+        }
+        if late {
+            if let Some(e) = unreachable {
+                bail!("found the other computer but couldn't connect to it, so a firewall may be blocking Fwoop there ({e})");
+            }
+            found?;
+            bail!("no other computer is showing a code on this network; keep the code open there, and check that both are on the same network");
         }
     }
-    bail!("that code didn't work; check it, or get a new one")
+}
+
+fn introduce(home: &Home, id: &Identity, tcp: TcpStream, psk: &[u8; 32]) -> Result<Peer> {
+    let secret = hex::encode(lan::random::<32>()?);
+    let (mut c, key) = secure::pair_dial(tcp, &id.private, psk)?;
+    wire::send(&mut c, &Msg::Pair { name: home.name()?, key: id.public.clone(), secret: secret.clone() })?;
+    std::io::Write::flush(&mut c)?;
+    match wire::recv(&mut c)? {
+        Msg::Paired { name, .. } => home.save_peer(Peer { name, key, secret, last_addr: None, ssh: None, ssh_command: None }),
+        _ => bail!("unexpected answer"),
+    }
 }
 
 /// Pairs through an SSH login. No code needed: SSH already proves who both sides are.

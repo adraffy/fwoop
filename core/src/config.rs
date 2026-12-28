@@ -61,6 +61,16 @@ fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Makes sure a folder exists and can be written to. Only trying tells you what macOS allows.
+fn writable(dir: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let mut r = [0u8; 8];
+    getrandom::fill(&mut r).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let probe = dir.join(format!(".fwoop-{}", hex::encode(r)));
+    fs::create_dir(&probe)?;
+    fs::remove_dir(&probe)
+}
+
 impl Home {
     pub fn open() -> Result<Home> {
         let dir = match std::env::var_os("FWOOP_HOME") {
@@ -123,14 +133,37 @@ impl Home {
         Ok(host.trim_end_matches(".local").to_string())
     }
 
-    pub fn inbox(&self) -> Result<PathBuf> {
-        let dir = match self.settings()?.inbox {
+    /// Where received files should go.
+    pub fn chosen_inbox(&self) -> Result<PathBuf> {
+        Ok(match self.settings()?.inbox {
             Some(d) => d,
             None if std::env::var_os("FWOOP_HOME").is_some() => self.dir.join("inbox"),
-            None => user_home()?.join("Fwoop"),
-        };
-        fs::create_dir_all(&dir)?;
-        Ok(dir)
+            None => user_home()?.join("Downloads"),
+        })
+    }
+
+    /// Where received files go right now. macOS can refuse access to Downloads, and always does for
+    /// some SSH logins, so unless you chose a folder yourself there's a second choice.
+    pub fn inbox(&self) -> Result<PathBuf> {
+        let dir = self.chosen_inbox()?;
+        match writable(&dir) {
+            Ok(()) => Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && self.settings()?.inbox.is_none() => {
+                let other = user_home()?.join("Fwoop");
+                writable(&other).with_context(|| format!("can't save to {}", other.display()))?;
+                Ok(other)
+            }
+            Err(e) => Err(anyhow!("can't save to {}: {e}", dir.display())),
+        }
+    }
+
+    pub fn set_inbox(&self, dir: &Path) -> Result<PathBuf> {
+        let full = fs::canonicalize(dir).with_context(|| format!("can't use {}", dir.display()))?;
+        writable(&full).with_context(|| format!("can't save to {}", full.display()))?;
+        let mut s = self.settings()?;
+        s.inbox = Some(full.clone());
+        self.save_settings(&s)?;
+        Ok(full)
     }
 
     pub fn peers(&self) -> Result<Vec<Peer>> {

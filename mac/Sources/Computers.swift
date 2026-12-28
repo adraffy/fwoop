@@ -1,0 +1,63 @@
+import AppKit
+
+/// The computers this Mac is paired with, and whether each one answers right now.
+final class Computers {
+    enum Status { case checking, reachable, away }
+    struct One { let name: String, ssh: Bool }
+
+    private let core: Core
+    private(set) var all: [One] = []
+    private var status: [String: Status] = [:]
+    private var checking = false
+    /// Called when the list or a status changes.
+    var onChange: (_ listChanged: Bool) -> Void = { _ in }
+    var names: [String] { all.map(\.name) }
+
+    init(core: Core) { self.core = core }
+
+    /// Reads the list, which is quick.
+    func refresh(then: @escaping () -> Void = {}) {
+        core.run(["peers"]) { [weak self] in self?.take($0); then() }
+    }
+
+    /// Asks each one if it's there, which can take a few seconds. Only looks on the local network:
+    /// trying SSH every time the menu opens could make a password manager pop up.
+    func check() {
+        guard !checking else { return }
+        checking = true
+        refresh { [weak self] in
+            self?.core.run(["peers", "--check", "--via", "lan"]) { r in
+                self?.checking = false
+                self?.take(r, checked: true)
+            }
+        }
+    }
+
+    private func take(_ r: Result<JSON, Error>, checked: Bool = false) {
+        guard case .success(let j) = r, let list = j["peers"] as? [JSON] else { return }
+        let before = names
+        all = list.compactMap { p in (p["name"] as? String).map { One(name: $0, ssh: p["ssh"] is String) } }
+        if checked {
+            status = [:]
+            for p in list { if let n = p["name"] as? String { status[n] = p["via"] is String ? .reachable : .away } }
+        }
+        onChange(names != before)
+    }
+
+    func describe(_ c: One) -> String {
+        switch status[c.name] ?? .checking {
+        case .checking: return "Checking…"
+        case .reachable: return "Reachable"
+        case .away: return c.ssh ? "Not on this network, will try SSH" : "Not found on this network"
+        }
+    }
+
+    func title(_ c: One) -> NSAttributedString {
+        let s = NSMutableAttributedString(string: c.name, attributes: [.font: NSFont.menuFont(ofSize: 0)])
+        s.append(NSAttributedString(string: "   " + describe(c), attributes: [
+            .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
+            .foregroundColor: status[c.name] == .reachable ? NSColor.systemGreen : NSColor.secondaryLabelColor,
+        ]))
+        return s
+    }
+}

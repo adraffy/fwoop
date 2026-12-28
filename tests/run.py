@@ -4,11 +4,11 @@ Everything lives in a temporary folder. The SSH server is private to this test a
 only listens on 127.0.0.1, so your Mac's own settings and SSH keys aren't touched.
 
 Runs every part at once, then the speed check alone so its numbers are fair.
-Usage: run.py [lan|ssh|many|speed]"""
-import getpass, hashlib, json, os, pathlib, shutil, socket, subprocess, sys, tempfile, threading, time
+Usage: run.py [pair|lan|ssh|many|speed]"""
+import getpass, hashlib, json, os, pathlib, select, shutil, socket, subprocess, sys, tempfile, threading, time
 
 BIN = str(pathlib.Path(__file__).resolve().parent.parent / "core/target/release/fwoop")
-PARTS = ["lan", "ssh", "many"]
+PARTS = ["pair", "lan", "ssh", "many"]
 if len(sys.argv) < 2:
     runs = [subprocess.Popen([sys.executable, __file__, p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for p in PARTS]
     bad = 0
@@ -89,14 +89,65 @@ try:
         check("the right code pairs", r == {"event": "paired", "name": "mini"}, str(r))
         p.wait(5)
         check("both sides remember each other", b.json("peers")["peers"][0]["name"] == "mini" and a.json("peers")["peers"][0]["name"] == "book")
-        check("a used code is dead", b.json("pair", real)["event"] == "error")
+        dead = subprocess.Popen([BIN, "pair", "--json", real], env=b.env, stdout=subprocess.PIPE, text=True) # Finishes later; it looks for a while.
         lone = T / "lone"; subprocess.run([BIN, "help"], env={**os.environ, "FWOOP_HOME": str(lone)}, capture_output=True)
         check("asking for help leaves nothing behind", not lone.exists())
         check("keys are private files", oct((a.home / "identity.json").stat().st_mode & 0o777) == "0o600" and oct(a.home.stat().st_mode & 0o777) == "0o700")
 
     if PART in ("lan", "many"):
         a.serve()
-    b_started = PART != "ssh"
+    if PART == "pair":
+        a.serve(); b.serve()      # as when the app is open on both
+        def show(c, **env):
+            p = subprocess.Popen([BIN, "pair", "--json"], env={**c.env, **env}, stdout=subprocess.PIPE, text=True); procs.append(p)
+            return p, json.loads(p.stdout.readline())
+        nobody = subprocess.Popen([BIN, "pair", "--json", "00000-00000"], env={**stranger.env, "FWOOP_FIND_PORT": str(free_port())}, stdout=subprocess.PIPE, text=True)
+        quick, e = show(stranger, FWOOP_CODE_SECONDS="1")
+        check("a code that runs out says so", e["seconds"] == 1 and "ran out" in json.loads(quick.stdout.readline())["message"])
+        p, e = show(a); own, e2 = show(b)
+        b.json("pair", "00000-00000")
+        check("the computer showing a code hears about a wrong one", json.loads(p.stdout.readline()) == {"event": "wrong_code", "left": 4})
+        check("entering a code leaves your own code alone", own.poll() is None and not select.select([own.stdout], [], [], 0)[0])
+        r = b.json("pair", e["code"])
+        check("pairs while both show a code and both apps are open", r == {"event": "paired", "name": "mini"} and json.loads(p.stdout.readline()) == {"event": "paired", "name": "book"}, str(r))
+        own.terminate(); own.wait(5)
+        for x, y in ((a, "book"), (b, "mini")):
+            r = x.json("peers", "--check", "--via", "lan")["peers"]
+            check(f"{x.name} sees {y} straight away, without a restart", [(q["name"], q["via"]) for q in r] == [(y, "LAN")], str(r))
+        p, e = show(a)
+        for _ in range(5): stranger.json("pair", "00000-00000")
+        said = [json.loads(l) for l in p.stdout]
+        check("five wrong tries end the code", [s.get("left") for s in said[:-1]] == [4, 3, 2, 1] and "too many" in said[-1]["message"], str(said[-1]))
+
+        # A computer that answers but can't be connected to, as behind a firewall.
+        shut = free_port(); lonely = free_port()
+        def answer():
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1); s.bind(("", lonely))
+            s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton("239.255.77.83") + socket.inet_aton("127.0.0.1"))
+            while True:
+                m, who = s.recvfrom(64); s.sendto(m[:5] + b"p" + m[6:22] + shut.to_bytes(2, "big"), who)
+        threading.Thread(target=answer, daemon=True).start()
+        blocked = subprocess.Popen(["sandbox-exec", "-p", '(version 1)(allow default)(deny network-outbound (remote udp "*:*"))', BIN, "pair", "--json", "00000-00000"],
+                                   env=stranger.env, stdout=subprocess.PIPE, text=True)
+        r = stranger.json("pair", "00000-00000", env={"FWOOP_FIND_PORT": str(lonely)})
+        check("a firewall isn't mistaken for a wrong code", "couldn't connect" in r["message"], r["message"])
+        r = json.loads(blocked.communicate(timeout=20)[0]); check("says when macOS blocks the local network", "Local Network" in r["message"], r["message"])
+        r = json.loads(nobody.communicate(timeout=20)[0]); check("says when nobody is showing a code", "no other computer" in r["message"], r["message"])
+        check("failed attempts save nothing", stranger.json("peers")["peers"] == [])
+
+        # Where received files go. HOME points into this test's folder, so your real Downloads is safe.
+        me = T / "me"; me.mkdir(); env = {k: v for k, v in os.environ.items() if k != "FWOOP_HOME"} | {"HOME": str(me)}
+        folder = lambda *a: subprocess.run([BIN, "folder", *a], env=env, capture_output=True, text=True).stdout.strip()
+        check("files go to Downloads unless you choose", folder() == folder("--check") == str(me / "Downloads"))
+        (me / "Downloads").chmod(0o500)
+        check("falls back if Downloads is off limits", folder("--check") == str(me / "Fwoop")); (me / "Downloads").chmod(0o700)
+        check("checking a folder leaves nothing in it", tree(me / "Downloads") == {} and tree(me / "Fwoop") == {})
+        new = T / "My Files"; new.mkdir(); (T / "one.txt").write_text("first")
+        r = b.json("folder", new); a.json("send", T / "one.txt")
+        check("a folder you choose is used at once", r["path"] == str(new.resolve()) and (new / "one.txt").read_text() == "first", str(r))
+        r = b.json("folder", T / "missing"); check("a missing folder is refused", r["event"] == "error" and b.json("folder")["path"] == str(new.resolve()), r.get("message"))
+
+    b_started = PART not in ("ssh", "pair")
     if b_started: b.serve()
     src = T / "src"; (src / "Trip/photos/empty").mkdir(parents=True)
     (src / "Trip/notes é 日本.txt").write_text("hello"); (src / "Trip/photos/a.bin").write_bytes(os.urandom(3_000_000))
@@ -140,6 +191,8 @@ try:
         a.edit_peers(lambda d: d[0].update(last_addr="127.0.0.1:9"))
         r = a.json("send", src / "one.txt")
         check("a computer that moved is found again", r.get("event") == "sent", f"{r.get('ms')} ms")
+
+        check("a used code is dead", json.loads(dead.communicate(timeout=20)[0])["event"] == "error")
 
         # Listen in on a real transfer through a tap in the middle.
         tap = socket.create_server(("127.0.0.1", 0)); wire = bytearray(); flip = {"on": False}

@@ -14,6 +14,8 @@ for how people use it.
   - `wire.rs`: messages, sending and receiving. Works over any two-way stream.
   - `serve.rs`: the long-running helper, and the far end of an SSH connection
 - `mac/`: Swift and AppKit menu bar app. `mac/Sources/App.swift` ties it together.
+  - `PairWindow.swift`: showing and entering codes, and SSH pairing
+  - `Computers.swift`: the paired list, and whether each one answers
 - `tests/`: end-to-end tests.
 
 ## Build and test
@@ -21,7 +23,7 @@ for how people use it.
 mac/build.sh                     # builds the core and mac/build/Fwoop.app
 (cd core && cargo test --release)
 tests/run.py                     # LAN, SSH, security and speed; needs a built core
-tests/run.py lan                 # one part: lan, ssh, many or speed
+tests/run.py lan                 # one part: pair, lan, ssh, many or speed
 tests/app.sh                     # the Mac app's code against the real core
 tests/app.sh some/folder         # also saves pictures of its windows
 (cd core && cargo check --target x86_64-pc-windows-gnu)   # keep Windows compiling
@@ -35,6 +37,9 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 - **One conversation, any connection.** LAN and SSH both use `wire.rs`. Don't fork the logic per transport.
 - **Copying sends nothing.** Content leaves a computer only when someone sends it or pastes it elsewhere.
 - **No accept dialogs between paired computers.** Pairing is the permission.
+- **Pairing always says what's happening.** The window stays open while it waits, shows success, failure or a
+  code running out, and closes itself only after a success. Each result also gets a notification.
+- **Say the real reason.** A blocked network, a refused connection and a wrong code are different messages.
 
 ## Security rules
 - A computer is its public key. IP addresses and names are only hints and must never grant access.
@@ -49,11 +54,16 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 ## Testing rules
 - Never use the real `~/.fwoop`, clipboard or SSH setup in tests. Set `FWOOP_HOME`, `FWOOP_PORT` and
   `FWOOP_FIND_PORT`, use a private named pasteboard, and use the temporary SSH server in `tests/run.py`.
+- `FWOOP_CODE_SECONDS` makes pairing codes run out sooner, never later.
 - `FWOOP_SSH` replaces the `ssh` command, like `GIT_SSH_COMMAND`.
 - A new way to fail needs a test that shows nothing is left behind.
 
 ## Gotchas
 - macOS asks before an app reads the clipboard unless it's set to Allow in System Settings.
+- Without the hidden menu in `EditMenu.swift`, ⌘V does nothing in any text field.
+- macOS asks before Fwoop uses the local network or Downloads. The app is only signed for this Mac, so it may
+  ask again after each rebuild.
+- One computer can answer a search from several addresses. Try a pairing code once per computer, not per address.
 - In Swift, return to the main thread with `onMain`. `DispatchQueue.main` stalls while a dialog is open.
 - `Core.run` puts `--json` first, because everything after `--` is a file name.
 - `core/.cargo/config.toml` turns on hardware encryption for ARM. Without it, LAN transfers are several times slower.

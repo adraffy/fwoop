@@ -8,6 +8,7 @@ mod wire;
 
 use anyhow::{anyhow, bail, Result};
 use config::{Home, Peer};
+use pair::Showing;
 use serde_json::json;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -28,6 +29,7 @@ const HELP: &str = "fwoop: send files, folders and text straight to your other c
   fwoop peers [--check]            list paired computers, and whether they answer
   fwoop forget NAME                stop trusting a computer
   fwoop name [NEW NAME]            show or change this computer's name
+  fwoop folder [FOLDER]            show or change where received files go
   fwoop serve                      keep running so other computers can reach this one
 
 Options for send and paste:
@@ -210,18 +212,23 @@ fn peers(home: &Home, a: &Args) -> Result<()> {
     if list.is_empty() && !a.json {
         println!("No computers paired yet.");
     }
+    let ping = |p: &Peer| -> Result<&'static str> {
+        let (mut c, via) = reach(home, p, a.via.as_deref(), false)?;
+        wire::send(&mut *c, &Msg::Ping)?;
+        c.flush()?;
+        match wire::recv(&mut *c)? {
+            Msg::Pong { .. } => Ok(via),
+            _ => bail!("unexpected answer"),
+        }
+    };
+    // All at once, so one that's away doesn't hold up the rest.
+    let found: Vec<Option<&'static str>> = std::thread::scope(|s| {
+        let ping = &ping;
+        let asked: Vec<_> = list.iter().map(|p| a.check.then(|| s.spawn(move || ping(p).ok()))).collect();
+        asked.into_iter().map(|t| t.and_then(|t| t.join().ok().flatten())).collect()
+    });
     let mut out = vec![];
-    for p in list {
-        let ping = || -> Result<&'static str> {
-            let (mut c, via) = reach(home, &p, a.via.as_deref(), false)?;
-            wire::send(&mut *c, &Msg::Ping)?;
-            c.flush()?;
-            match wire::recv(&mut *c)? {
-                Msg::Pong { .. } => Ok(via),
-                _ => bail!("unexpected answer"),
-            }
-        };
-        let via = if a.check { ping().ok() } else { None };
+    for (p, via) in list.iter().zip(found) {
         if a.json {
             out.push(json!({"name": p.name, "ssh": p.ssh, "via": via}));
         } else if a.check {
@@ -249,12 +256,15 @@ fn run() -> Result<()> {
             let peer = match (&a.ssh, a.words.get(1)) {
                 (Some(host), _) => pair::over_ssh(&home, host, a.ssh_command.as_deref(), !a.json)?,
                 (None, Some(code)) => pair::enter(&home, code)?,
-                (None, None) => pair::show(&home, |code| {
-                    if a.json {
-                        serve::emit(json!({"event": "code", "code": code}));
-                    } else {
-                        println!("On the other computer, run:\n\n  fwoop pair {code}\n\nWaiting (3 minutes)...");
+                (None, None) => pair::show(&home, |s| match s {
+                    Showing::Code { code, seconds } if a.json => {
+                        serve::emit(json!({"event": "code", "code": code, "seconds": seconds}))
                     }
+                    Showing::Code { code, seconds } => {
+                        println!("On the other computer, run:\n\n  fwoop pair {code}\n\nWaiting ({} minutes)...", seconds / 60)
+                    }
+                    Showing::WrongCode { left } if a.json => serve::emit(json!({"event": "wrong_code", "left": left})),
+                    Showing::WrongCode { left } => println!("Someone entered a wrong code. Tries left: {left}"),
                 })?,
             };
             if a.json {
@@ -282,6 +292,19 @@ fn run() -> Result<()> {
                 home.save_settings(&s)?;
             }
             println!("{}", home.name()?);
+            Ok(())
+        }
+        Some("folder") => {
+            let dir = match a.words.get(1) {
+                Some(d) => home.set_inbox(d.as_ref())?,
+                None if a.check => home.inbox()?,
+                None => home.chosen_inbox()?,
+            };
+            if a.json {
+                serve::emit(json!({"event": "folder", "path": dir}));
+            } else {
+                println!("{}", dir.display());
+            }
             Ok(())
         }
         Some("serve") => {

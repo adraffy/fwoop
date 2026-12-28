@@ -4,7 +4,7 @@
 //! recognise. It answers with its port. Names and keys never go out in the open.
 use crate::config::{Home, Peer};
 use crate::secure::{self, Secure};
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use socket2::{Domain, Protocol, Socket, Type};
@@ -36,18 +36,29 @@ pub fn random<const N: usize>() -> Result<[u8; N]> {
     Ok(b)
 }
 
-fn interfaces() -> Vec<Ipv4Addr> {
+/// Each address this computer has, with its network's broadcast address if it's on a real network.
+fn interfaces() -> Vec<(Ipv4Addr, Option<Ipv4Addr>)> {
     let mut v: Vec<_> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|i| match i.ip() {
-            IpAddr::V4(ip) => Some(ip),
+        .filter_map(|i| match i.addr {
+            if_addrs::IfAddr::V4(a) => Some((a.ip, a.broadcast.filter(|_| !a.ip.is_loopback()))),
             _ => None,
         })
         .collect();
     v.dedup();
     v
 }
+
+pub fn is_mine(ip: IpAddr) -> bool {
+    interfaces().iter().any(|(mine, _)| IpAddr::V4(*mine) == ip)
+}
+
+const BLOCKED: &str = if cfg!(target_os = "macos") {
+    "macOS is keeping Fwoop off the local network; turn Fwoop on in System Settings > Privacy & Security > Local Network"
+} else {
+    "something on this computer, such as a firewall, is keeping Fwoop off the local network"
+};
 
 /// What a listener answers to.
 pub enum Answer {
@@ -70,7 +81,7 @@ pub fn answer_searches(answer: Answer, port: u16, stop: impl Fn() -> bool) -> Re
     while !stop() {
         // Networks come and go: a laptop wakes up in a hotel. Keep checking.
         if looked.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
-            let now: HashSet<_> = interfaces().into_iter().collect();
+            let now: HashSet<_> = interfaces().into_iter().map(|(ip, _)| ip).collect();
             joined.retain(|ip| now.contains(ip));
             for ip in now {
                 if !joined.contains(&ip) && udp.join_multicast_v4(&GROUP, &ip).is_ok() {
@@ -110,38 +121,49 @@ pub fn answer_searches(answer: Answer, port: u16, stop: impl Fn() -> bool) -> Re
     Ok(())
 }
 
-fn search(query: &[u8], wait: Duration, mut accept: impl FnMut(&[u8], SocketAddr) -> Option<SocketAddr>) -> Option<SocketAddr> {
-    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).ok()?;
-    s.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)).into()).ok()?;
+/// Fails, rather than finding nothing, when the search couldn't leave this computer.
+fn search(query: &[u8], wait: Duration, mut accept: impl FnMut(&[u8], SocketAddr) -> Option<SocketAddr>) -> Result<Option<SocketAddr>> {
+    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    s.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)).into())?;
     let _ = s.set_multicast_ttl_v4(1);
     let _ = s.set_multicast_loop_v4(true);
-    let to: socket2::SockAddr = SocketAddr::V4(SocketAddrV4::new(GROUP, find_port())).into();
+    let _ = s.set_broadcast(true);
+    let to = |ip| socket2::SockAddr::from(SocketAddr::V4(SocketAddrV4::new(ip, find_port())));
+    let (mut networks, mut sent) = (0, 0);
     let start = Instant::now();
     let mut asked = 0u32;
-    let udp: UdpSocket = s.try_clone().ok()?.into();
-    udp.set_read_timeout(Some(Duration::from_millis(100))).ok()?;
+    let udp: UdpSocket = s.try_clone()?.into();
+    udp.set_read_timeout(Some(Duration::from_millis(100)))?;
     let mut buf = [0u8; 64];
     while start.elapsed() < wait {
         // Wi-Fi drops these messages often enough that asking once isn't reliable.
         if start.elapsed() >= Duration::from_millis(300) * asked {
-            for ip in interfaces() {
-                if s.set_multicast_if_v4(&ip).is_ok() {
-                    let _ = s.send_to(query, &to);
+            for (ip, everyone) in interfaces() {
+                let mut ok = s.set_multicast_if_v4(&ip).is_ok() && s.send_to(query, &to(GROUP)).is_ok();
+                // Some routers drop multicast between Wi-Fi devices but pass broadcasts.
+                if let Some(all) = everyone {
+                    ok |= s.send_to(query, &to(all)).is_ok();
+                    networks += 1;
+                    sent += ok as u32;
                 }
             }
             asked += 1;
         }
         if let Ok((n, from)) = udp.recv_from(&mut buf) {
             if let Some(found) = accept(&buf[..n], from) {
-                return Some(found);
+                return Ok(Some(found));
             }
         }
     }
-    None
+    match (networks, sent) {
+        (0, _) => bail!("this computer isn't connected to a network"),
+        (_, 0) => bail!("{BLOCKED}"),
+        _ => Ok(None),
+    }
 }
 
-pub fn find(peer: &Peer, wait: Duration) -> Option<SocketAddr> {
-    let nonce = random::<16>().ok()?;
+pub fn find(peer: &Peer, wait: Duration) -> Result<Option<SocketAddr>> {
+    let nonce = random::<16>()?;
     let mut q = MAGIC.to_vec();
     q.push(b'Q');
     q.extend(nonce);
@@ -163,7 +185,7 @@ pub fn find_pairing(wait: Duration) -> Result<Vec<SocketAddr>> {
     q.push(b'P');
     q.extend(nonce);
     let mut found = vec![];
-    search(&q, wait, |m, from| {
+    let out = search(&q, wait, |m, from| {
         if m.len() == 24 && &m[..5] == MAGIC && m[5] == b'p' && m[6..22] == nonce {
             let a = SocketAddr::new(from.ip(), u16::from_be_bytes([m[22], m[23]]));
             if !found.contains(&a) {
@@ -172,6 +194,9 @@ pub fn find_pairing(wait: Duration) -> Result<Vec<SocketAddr>> {
         }
         None
     });
+    if found.is_empty() {
+        out?;
+    }
     Ok(found)
 }
 
@@ -191,7 +216,7 @@ pub fn connect(home: &Home, peer: &Peer) -> Result<Secure> {
             return Ok(c);
         }
     }
-    let a = find(peer, Duration::from_millis(1500)).ok_or_else(|| anyhow!("not found on this network"))?;
+    let a = find(peer, Duration::from_millis(1500))?.ok_or_else(|| anyhow!("not found on this network"))?;
     let c = try_addr(a, 2000)?;
     let _ = home.remember_addr(&peer.key, &a.to_string());
     Ok(c)

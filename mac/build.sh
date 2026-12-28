@@ -20,6 +20,9 @@ cat > $A/Info.plist <<'P'
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSUIElement</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>Fwoop connects straight to your other computers on this network.</string>
+<key>NSDownloadsFolderUsageDescription</key><string>Fwoop saves files from your other computers here, and sends files you copy from here.</string>
+<key>NSDesktopFolderUsageDescription</key><string>Fwoop sends files you copy from here to your other computers.</string>
+<key>NSDocumentsFolderUsageDescription</key><string>Fwoop sends files you copy from here to your other computers.</string>
 <key>NSAppleEventsUsageDescription</key><string>Fwoop asks Finder which folder you're looking at, so pasted files land there.</string>
 </dict></plist>
 P

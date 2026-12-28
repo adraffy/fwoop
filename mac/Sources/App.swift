@@ -4,9 +4,14 @@ import ServiceManagement
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let core = Core(helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/fwoop"))
+    private lazy var computers = Computers(core: core)
+    private lazy var pairing = PairWindow(core: core)
     private let toast = Toast(), tiles = Tiles(), pane = PastePane()
     private var item: NSStatusItem!
-    private var peers: [String] = []
+    private var rows: [String: NSMenuItem] = [:]
+    private var menuOpen = false
+    private var inbox: URL?
+    private var peers: [String] { computers.names }
     private var problem: String?
     private var busy = 0
 
@@ -26,7 +31,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         core.onEvent = { [weak self] in self?.handle($0) }
         core.start(name: Host.current().localizedName ?? "Mac")
-        refreshPeers()
+        computers.onChange = { [weak self] in self?.computersChanged(list: $0) }
+        computers.refresh { [weak self] in self?.refreshInbox() }
+        pairing.onPaired = { [weak self] name in
+            self?.toast.show("Paired with \(name)", "Drag a file and drop it on the tile at the screen edge.", symbol: "link")
+            // Ask about Downloads now, while you're here, not when the first file arrives.
+            self?.computers.refresh { self?.refreshInbox() }
+        }
+        pairing.onFailed = { [weak self] why in self?.toast.show("Didn't pair", why, symbol: "exclamationmark.triangle") }
 
         tiles.names = { [weak self] in self?.peers ?? [] }
         tiles.onDrop = { [weak self] name, urls in self?.send(urls.map(\.path), to: name) }
@@ -45,7 +57,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if ok.contains(false) { toast.show("A shortcut is taken", "Another app already uses it. The menu still works.", symbol: "keyboard") }
     }
 
-    func applicationWillTerminate(_ n: Notification) { core.stop() }
+    func applicationWillTerminate(_ n: Notification) {
+        pairing.stop()
+        core.stop()
+    }
 
     private func handle(_ e: JSON) {
         let from = e["from"] as? String ?? "Another computer"
@@ -67,10 +82,23 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func refreshPeers() {
-        core.run(["peers"]) { [weak self] r in
-            if case .success(let j) = r { self?.peers = (j["peers"] as? [JSON] ?? []).compactMap { $0["name"] as? String } }
+    /// Finds out where received files really go. With nothing paired there's no need for macOS to ask yet.
+    private func refreshInbox(then: @escaping (URL) -> Void = { _ in }) {
+        core.run(peers.isEmpty ? ["folder"] : ["folder", "--check"]) { [weak self] r in
+            switch r {
+            case .success(let j):
+                guard let path = j["path"] as? String else { return }
+                self?.inbox = URL(fileURLWithPath: path)
+                then(URL(fileURLWithPath: path))
+            case .failure(let e): self?.toast.show("Can't save received files", e.localizedDescription, symbol: "exclamationmark.triangle", seconds: 10)
+            }
         }
+    }
+
+    private func computersChanged(list changed: Bool) {
+        guard menuOpen, let menu = item.menu else { return }
+        if changed { return menuNeedsUpdate(menu) }
+        for c in computers.all { rows[c.name]?.attributedTitle = computers.title(c) }
     }
 
     // MARK: Moving things
@@ -144,8 +172,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Menu
 
+    func menuWillOpen(_ menu: NSMenu) {
+        menuOpen = true
+        computers.check()
+    }
+    func menuDidClose(_ menu: NSMenu) { menuOpen = false }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        rows = [:]
         func add(_ title: String, _ action: Selector?, key: String = "", mods: NSEvent.ModifierFlags = [], value: Any? = nil, to m: NSMenu? = nil) {
             let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
             i.keyEquivalentModifierMask = mods
@@ -158,8 +193,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add("Paste from \(favourite)", #selector(pasteFromOther), key: "v", mods: [.control, .option])
             add("Write or Paste a Note…", #selector(openPane), key: "n", mods: [.control, .option])
             menu.addItem(.separator())
-            for p in peers {
-                let i = NSMenuItem(title: p, action: nil, keyEquivalent: ""), sub = NSMenu()
+            add("Paired Computers", nil)
+            for c in computers.all {
+                let p = c.name, i = NSMenuItem(title: p, action: nil, keyEquivalent: ""), sub = NSMenu()
+                i.attributedTitle = computers.title(c)
+                rows[p] = i
                 i.state = p == favourite && peers.count > 1 ? .on : .off
                 add("Send Files…", #selector(chooseFiles(_:)), value: p, to: sub)
                 if peers.count > 1 { add("Use for Shortcuts", #selector(setFavourite(_:)), value: p, to: sub) }
@@ -167,17 +205,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 i.submenu = sub
                 menu.addItem(i)
             }
-            menu.addItem(.separator())
+        } else {
+            add("No Computers Paired Yet", nil)
         }
-        let pairing = NSMenu()
-        add("Show a Code", #selector(showCode), to: pairing)
-        add("Enter a Code…", #selector(enterCode), to: pairing)
-        add("Use SSH…", #selector(pairSSH), to: pairing)
-        let i = NSMenuItem(title: "Pair a Computer", action: nil, keyEquivalent: "")
-        i.submenu = pairing
-        menu.addItem(i)
+        add("Pair a Computer…", #selector(pairComputer))
+        menu.addItem(.separator())
         if !Clipboard.allowed { add("Let Other Computers Paste From Here…", #selector(allowClipboard)) }
         add("Open Received Files", #selector(openInbox))
+        add("Save Received Files To…", #selector(chooseInbox))
         add("Open at Login", #selector(toggleLogin))
         menu.items.last?.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(.separator())
@@ -195,10 +230,25 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if open.runModal() == .OK { send(open.urls.map(\.path), to: name) }
     }
     @objc private func setFavourite(_ i: NSMenuItem) { favourite = i.representedObject as? String }
-    @objc private func openInbox() {
-        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Fwoop")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(dir)
+    @objc private func openInbox() { refreshInbox { NSWorkspace.shared.open($0) } }
+    @objc private func chooseInbox() {
+        let open = NSOpenPanel()
+        open.canChooseDirectories = true
+        open.canChooseFiles = false
+        open.canCreateDirectories = true
+        open.directoryURL = inbox
+        open.prompt = "Save Here"
+        open.message = "Choose where files from your other computers go. Now: \(inbox.map { FileManager.default.displayName(atPath: $0.path) } ?? "Downloads")"
+        NSApp.activate(ignoringOtherApps: true)
+        guard open.runModal() == .OK, let url = open.url else { return }
+        core.run(["folder", "--", url.path]) { [weak self] r in
+            switch r {
+            case .success:
+                self?.inbox = url
+                self?.toast.show("Received files go to \(url.lastPathComponent)", "Files you already have stay where they are.", symbol: "folder", seconds: 4)
+            case .failure(let e): self?.toast.show("Couldn't change the folder", e.localizedDescription, symbol: "exclamationmark.triangle")
+            }
+        }
     }
     @objc private func toggleLogin() {
         do {
@@ -209,7 +259,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let name = i.representedObject as? String else { return }
         let a = alert("Forget \(name)?", "It won't be able to reach this Mac until you pair again. Forget this Mac there too.", "Forget")
         guard a.runModal() == .alertFirstButtonReturn else { return }
-        core.run(["forget", name]) { [weak self] _ in self?.refreshPeers() }
+        core.run(["forget", name]) { [weak self] _ in self?.computers.refresh() }
     }
     /// The first read makes macOS list Fwoop in its settings, where "always allow" can be chosen.
     @objc private func allowClipboard() {
@@ -219,7 +269,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Pasteboard") { NSWorkspace.shared.open(url) }
     }
 
-    // MARK: Pairing
+    @objc private func pairComputer() { pairing.show() }
 
     private func alert(_ title: String, _ text: String, _ ok: String) -> NSAlert {
         let a = NSAlert()
@@ -229,47 +279,5 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         a.addButton(withTitle: "Cancel")
         NSApp.activate(ignoringOtherApps: true)
         return a
-    }
-    private func paired(_ r: Result<JSON, Error>) {
-        switch r {
-        case .success(let j):
-            refreshPeers()
-            toast.show("Paired with \(j["name"] as? String ?? "it")", "Drag a file and drop it on the tile at the screen edge.", symbol: "link")
-        case .failure(let e): toast.show("Didn't pair", e.localizedDescription, symbol: "exclamationmark.triangle")
-        }
-    }
-    @objc private func showCode() {
-        var shown: NSAlert?, cancelled = false
-        var process: Process?
-        process = core.run(["pair"], event: { [weak self] e in
-            guard let self, let code = e["code"] as? String else { return }
-            let a = self.alert(code, "On the other computer, choose Pair a Computer, then Enter a Code. This code works once, for 3 minutes.", "Copy Code")
-            shown = a
-            let answer = a.runModal()
-            shown = nil
-            if answer == .alertFirstButtonReturn { Clipboard.write(text: code) }
-            if answer == .alertSecondButtonReturn { cancelled = true; process?.terminate() }
-        }) { [weak self] r in
-            if shown != nil { NSApp.abortModal() }
-            if !cancelled { self?.paired(r) }
-        }
-    }
-    private func ask(_ title: String, _ text: String, _ placeholder: String) -> String? {
-        let a = alert(title, text, "Pair")
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
-        field.placeholderString = placeholder
-        a.accessoryView = field
-        a.window.initialFirstResponder = field
-        guard a.runModal() == .alertFirstButtonReturn else { return nil }
-        let s = field.stringValue.trimmingCharacters(in: .whitespaces)
-        return s.isEmpty ? nil : s
-    }
-    @objc private func enterCode() {
-        guard let code = ask("Enter the code", "It's showing on the other computer.", "7K2QF-M9XRD") else { return }
-        core.run(["pair", "--", code]) { [weak self] in self?.paired($0) }
-    }
-    @objc private func pairSSH() {
-        guard let host = ask("Pair through SSH", "Use a computer you can already log in to with an SSH key. Fwoop must be installed there.", "user@host") else { return }
-        core.run(["pair", "--ssh", host]) { [weak self] in self?.paired($0) }
     }
 }
