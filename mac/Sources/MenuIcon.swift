@@ -1,5 +1,14 @@
 import AppKit
 
+extension NSMenuItem {
+    /// Gives the item a picture that shows. From macOS 27, menus hide pictures unless the app asks for them.
+    /// Set by name, so Fwoop still builds with older tools that don't know the setting.
+    func show(_ picture: NSImage?) {
+        image = picture
+        if responds(to: Selector(("setPreferredImageVisibility:"))) { setValue(1, forKey: "preferredImageVisibility") }
+    }
+}
+
 /// The menu bar icon: a leaning F cut from a sheet of paper. It's striped until a computer is paired,
 /// then solid. Speed lines stream off it while something is moving, and "!" means something's wrong.
 final class MenuIcon {

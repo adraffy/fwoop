@@ -276,6 +276,8 @@ let zone = menu.items.first { $0.title == "Drop Zone" }!.submenu!.items
 check("each side of the drop zone has its own picture, and one is checked", zone.map(\.title) == ["Left", "Right", "Top", "Bottom"] && Set(zone.compactMap { $0.image?.tiffRepresentation }).count == 4 && zone.filter { $0.state == .on }.count == 1, "\(zone.map(\.title))")
 let needy = ["Allow Local Network…", "Enable One-Step Paste…", "Allow Pasting From Here…"], marked = menu.items.filter { $0.image != nil && $0.title != "Quit" }.map(\.title) // macOS gives Quit its own icon.
 check("a raised hand marks what needs a macOS permission, and nothing else", marked == menu.items.map(\.title).filter(needy.contains) && marked.first == needy[0], "\(marked)")
+let pictured = (zone + menu.items.filter { needy.contains($0.title) }), knows = NSMenuItem().responds(to: Selector(("setPreferredImageVisibility:")))
+check("macOS is told to show those pictures, which it hides by default from version 27", pictured.count > 4 && (!knows || pictured.allSatisfy { $0.value(forKey: "preferredImageVisibility") as? Int == 1 }))
 let make = menu.items.compactMap(\.submenu).flatMap(\.items).first { $0.title == "Make Active" }!
 NSApp.sendAction(make.action!, to: make.target, from: make)
 check("making it active moves the checkmark and the actions", built().contains("-Paste from") && built().contains("✓Windows PC   Blocked by macOS") && under("MacBook").first == "Paste from", "\(built())")

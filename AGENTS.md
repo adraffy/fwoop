@@ -127,6 +127,8 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 - One computer can answer a search from several addresses. Try a pairing code once per computer, not per address.
 - The Accessibility permission belongs to one exact build. After a rebuild its switch still looks on but does nothing,
   so `AutoPaste.ask` clears Fwoop's own entry before asking again.
+- From macOS 27, menus hide pictures unless the item asks for them. Use `NSMenuItem.show(_:)`, not `image`, and check a
+  real open menu: a menu drawn in code shows pictures that people never see.
 - In Swift, return to the main thread with `onMain`. `DispatchQueue.main` stalls while a dialog is open.
 - `Core.run` puts `--json` first, because everything after `--` is a file name.
 - `core/.cargo/config.toml` turns on hardware encryption for ARM. Without it, LAN transfers are several times slower.

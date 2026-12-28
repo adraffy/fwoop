@@ -319,7 +319,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         /// Something that needs a macOS permission, marked with the raised hand System Settings uses for privacy.
         func addPermission(_ title: String, _ action: Selector) {
             add(title, action)
-            menu.items.last?.image = NSImage(systemSymbolName: "hand.raised", accessibilityDescription: "Needs a macOS permission")
+            menu.items.last?.show(NSImage(systemSymbolName: "hand.raised", accessibilityDescription: "Needs a macOS permission"))
         }
         /// What you can do with a computer. The active one's are at the top, with the shortcuts. The checkmark,
         /// or the submenu they're in, says which computer they're for.
@@ -369,7 +369,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             for e in Tiles.Edge.allCases {
                 add(e.rawValue.capitalized, #selector(moveTiles(_:)), value: e.rawValue, to: sub)
                 sub.items.last?.state = e == tiles.edge ? .on : .off
-                sub.items.last?.image = e.picture
+                sub.items.last?.show(e.picture)
             }
             i.submenu = sub
             menu.addItem(i)
