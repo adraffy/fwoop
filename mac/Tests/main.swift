@@ -163,6 +163,14 @@ check("copy a picture, paste a PNG", (j["paths"] as? [String])?.first?.hasSuffix
 (j, why) = run(a, ["send", "--text", "--to", "MacBook"], "Groceries\nmilk")
 check("a note arrives as a file", (j["names"] as? [String]) == ["Groceries.txt"], why)
 
+// Drop tiles
+let area = NSRect(x: 100, y: 50, width: 1000, height: 800) // A screen that isn't at zero, less its menu bar and Dock.
+let spots = Tiles.Edge.allCases.map { e in Tiles.place(Tiles.stack(["A", "B"], across: e.across) { _, _ in }.frame.size, at: e, in: area) }
+check("tiles sit in the middle of the chosen edge", spots.allSatisfy { area.contains($0) } && spots[0].minX == 106 && spots[1].maxX == 1094 && spots[2].maxY == 844 && spots[3].minY == 56
+      && spots[0].midY == area.midY && spots[1].midY == area.midY && spots[2].midX == area.midX && spots[3].midX == area.midX, "\(spots)")
+let order = { (across: Bool) in Tiles.stack(["A", "B"], across: across) { _, _ in }.subviews.map { ($0 as! TileView).name + "\(Int($0.frame.minX)),\(Int($0.frame.minY))" } }
+check("they stack down the sides, and go side by side along the top and bottom", order(false) == ["A0,104", "B0,0"] && order(true) == ["A0,0", "B132,0"], "\(order(false)) \(order(true))")
+
 // One-step paste. Nothing here presses a key for real.
 let began = AutoPaste.Start(app: 500, time: Date())
 func fits(_ app: pid_t?, finder: Bool = false, text: Bool = true, after: Double = 1) -> Bool { AutoPaste.fits(began, app: app, finder: finder, text: text, at: began.time + after) }

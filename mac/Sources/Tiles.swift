@@ -50,6 +50,16 @@ final class TileView: NSView {
 
 /// Shows a tile per computer at the edge of the screen, only while files are being dragged.
 final class Tiles {
+    enum Edge: String, CaseIterable {
+        case left, right, top, bottom
+        /// Along the top or bottom, tiles go side by side.
+        var across: Bool { self == .top || self == .bottom }
+    }
+    /// Which edge they appear at. Remembered.
+    var edge: Edge {
+        get { UserDefaults.standard.string(forKey: "tileEdge").flatMap(Edge.init) ?? .right }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "tileEdge") }
+    }
     var names: () -> [String] = { [] }
     var onDrop: (String, [URL]) -> Void = { _, _ in }
     private var panel: NSPanel?
@@ -70,32 +80,53 @@ final class Tiles {
         if board.types?.contains(.fileURL) == true { show() }
     }
 
-    private func ended() {
-        // Give the drop a moment to land before the tile goes away.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            self?.panel?.orderOut(nil)
-            self?.panel = nil
+    /// Gives a drop a moment to land before the tile goes away.
+    private func ended() { hide(after: 0.4) }
+
+    private func hide(after seconds: Double) {
+        guard let p = panel else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            p.orderOut(nil)
+            if self?.panel === p { self?.panel = nil }
         }
     }
 
-    static func stack(_ names: [String], onDrop: @escaping (String, [URL]) -> Void) -> NSView {
+    /// Shows the tiles for a moment without a drag, so you can see where they'll be.
+    func preview() {
+        panel?.orderOut(nil)
+        panel = nil
+        show()
+        hide(after: 1.5)
+    }
+
+    static func stack(_ names: [String], across: Bool = false, onDrop: @escaping (String, [URL]) -> Void) -> NSView {
         let tiles = names.map { n in TileView(name: n) { onDrop(n, $0) } }
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 132, height: 104 * tiles.count))
-        for (i, t) in tiles.reversed().enumerated() {
-            t.setFrameOrigin(NSPoint(x: 0, y: 104 * i))
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: across ? 132 * tiles.count : 132, height: across ? 104 : 104 * tiles.count))
+        for (i, t) in tiles.enumerated() { // The first computer is at the top, or on the left.
+            t.setFrameOrigin(across ? NSPoint(x: 132 * i, y: 0) : NSPoint(x: 0, y: 104 * (tiles.count - 1 - i)))
             box.addSubview(t)
         }
         return box
+    }
+
+    /// Where tiles of this size go: the middle of the edge, clear of the menu bar and Dock.
+    static func place(_ size: NSSize, at edge: Edge, in area: NSRect) -> NSRect {
+        var p = NSPoint(x: area.midX - size.width / 2, y: area.midY - size.height / 2)
+        switch edge {
+        case .left: p.x = area.minX + 6
+        case .right: p.x = area.maxX - size.width - 6
+        case .top: p.y = area.maxY - size.height - 6
+        case .bottom: p.y = area.minY + 6
+        }
+        return NSRect(origin: p, size: size)
     }
 
     private func show() {
         let names = names()
         let mouse = NSEvent.mouseLocation
         guard !names.isEmpty, let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? .main else { return }
-        let view = Tiles.stack(names) { [weak self] name, urls in self?.onDrop(name, urls) }
-        let area = screen.visibleFrame
-        let p = NSPanel(contentRect: NSRect(x: area.maxX - view.frame.width - 6, y: area.midY - view.frame.height / 2,
-                                            width: view.frame.width, height: view.frame.height),
+        let view = Tiles.stack(names, across: edge.across) { [weak self] name, urls in self?.onDrop(name, urls) }
+        let p = NSPanel(contentRect: Tiles.place(view.frame.size, at: edge, in: screen.visibleFrame),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.level = .popUpMenu
         p.isOpaque = false

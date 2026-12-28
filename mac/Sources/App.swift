@@ -39,7 +39,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.computers.check() // Finds out early if macOS is blocking the network.
         }
         pairing.onPaired = { [weak self] name in
-            self?.toast.show("Paired with \(name)", "Drag a file and drop it on the tile at the screen edge.", symbol: "link")
+            self?.toast.show("Paired with \(name)", "Drag a file and drop it on the tile that appears.", symbol: "link")
             // Ask about Downloads now, while you're here, not when the first file arrives.
             self?.computers.refresh { self?.refreshInbox() }
         }
@@ -252,6 +252,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !Clipboard.allowed { add("Allow Pasting From Here…", #selector(allowClipboard)) }
         add("Open Files", #selector(openInbox))
         add("Save To…", #selector(chooseInbox))
+        if !peers.isEmpty {
+            let i = NSMenuItem(title: "Drop Tiles", action: nil, keyEquivalent: ""), sub = NSMenu()
+            for e in Tiles.Edge.allCases {
+                add(e.rawValue.capitalized, #selector(moveTiles(_:)), value: e.rawValue, to: sub)
+                sub.items.last?.state = e == tiles.edge ? .on : .off
+            }
+            i.submenu = sub
+            menu.addItem(i)
+        }
         add("Open at Login", #selector(toggleLogin))
         menu.items.last?.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(.separator())
@@ -271,6 +280,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func setFavourite(_ i: NSMenuItem) {
         favourite = i.representedObject as? String
         showState()
+    }
+    @objc private func moveTiles(_ i: NSMenuItem) {
+        guard let edge = (i.representedObject as? String).flatMap(Tiles.Edge.init) else { return }
+        tiles.edge = edge
+        tiles.preview()
     }
     @objc private func openInbox() { refreshInbox { NSWorkspace.shared.open($0) } }
     @objc private func chooseInbox() {

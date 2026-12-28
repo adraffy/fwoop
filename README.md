@@ -15,7 +15,7 @@ Sends files, folders and text straight between your own computers, over the loca
 | Do this | Result |
 |---|---|
 | Copy on one Mac, press Control-Option-V on the other | Files land in the Finder folder you're looking at. In other apps, it's pasted where you're typing. |
-| Drag files, drop them on the tile at the screen edge | They arrive in Downloads. Change that with **Save To**. |
+| Drag files, drop them on the tile at the screen edge | They arrive in Downloads. Change that with **Save To**, and move the tile with **Drop Tiles**. |
 | Press Control-Option-N | Type or paste a note or picture. It arrives as a file. |
 
 To paste in one step, choose **Paste in One Step** and switch on Fwoop under Accessibility in System Settings.
