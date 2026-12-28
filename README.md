@@ -3,7 +3,8 @@
 Sends files, folders and text straight between your own computers, over the local network or SSH.
 
 ## Install on two Macs
-1. Run `mac/build.sh`, or use `mac/build/Fwoop.zip` (Apple silicon only).
+1. Run `mac/build.sh`, which makes `mac/build/Fwoop.app`. It needs [Rust](https://rustup.rs) and Apple's command line
+   tools (`xcode-select --install`). The app only runs on Macs with the same kind of chip as the one that built it.
 2. Move `Fwoop.app` to `/Applications` on each Mac. It isn't from a registered developer, so the second
    Mac blocks it at first: open it once, then choose Open Anyway in System Settings > Privacy & Security.
 3. Click the F in the menu bar and choose **Pair** on both. Type or paste the code from one
