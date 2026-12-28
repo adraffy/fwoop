@@ -116,13 +116,13 @@ case "$*" in
 esac
 """.write(to: pretend, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: pretend.path)
-let pretendSSH = root.appendingPathComponent("pretend-ssh")
-try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"MacBook\",\"ssh\":\"me@book\",\"why\":\"Allow Fwoop in Local Network settings\"}]}'\n".write(to: pretendSSH, atomically: true, encoding: .utf8)
-try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: pretendSSH.path)
+let placed = root.appendingPathComponent("placed")
+try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"MacBook\",\"address\":\"book.example.com\",\"why\":\"Allow Fwoop in Local Network settings\"}]}'\n".write(to: placed, atomically: true, encoding: .utf8)
+try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: placed.path)
 let fenced = Computers(core: Core(helper: pretend, environment: ["ASKED": asked]))
 fenced.recheckAfter = 1; fenced.check(); wait { fenced.blocked }; let wasBlocked = fenced.blocked
-let offWhileBlocked = !fenced.usable("MacBook"), sshStill = Computers(core: Core(helper: pretendSSH)); sshStill.check(); wait { sshStill.blocked }
-check("a blocked computer is off limits, unless there's SSH to fall back on", offWhileBlocked && sshStill.blocked && sshStill.usable("MacBook") && !sshStill.usable("nobody"))
+let offWhileBlocked = !fenced.usable("MacBook"), placedStill = Computers(core: Core(helper: placed)); placedStill.check(); wait { placedStill.blocked }
+check("a blocked computer is off limits, unless it has an address to try instead", offWhileBlocked && placedStill.blocked && placedStill.usable("MacBook") && !placedStill.usable("nobody"))
 wait { !fenced.blocked }
 check("and usable again once it's allowed", fenced.usable("MacBook"))
 check("a blocked network is noticed, and clears itself once it's allowed", wasBlocked && !fenced.blocked && fenced.all.map { fenced.describe($0) } == ["Reachable"])
@@ -196,7 +196,7 @@ if !AutoPaste.allowed { // True on most Macs that run these tests, and the case 
 
 // The menu, built by the real app but never shown
 let two = root.appendingPathComponent("two")
-try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"MacBook\",\"via\":\"lan\",\"addr\":\"192.0.2.7\",\"ssh\":null},{\"name\":\"Windows PC\",\"why\":\"Local Network\"}]}'\n".write(to: two, atomically: true, encoding: .utf8)
+try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"MacBook\",\"via\":\"lan\",\"addr\":\"192.0.2.7\",\"host\":\"Book.local\"},{\"name\":\"Windows PC\",\"why\":\"Local Network\"}]}'\n".write(to: two, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: two.path)
 // The command line tool, linked into pretend folders. Installing it with a password isn't tried for real.
 let app1 = root.appendingPathComponent("It's \"here\"/Fwoop.app/Contents/Helpers/fwoop"), app2 = root.appendingPathComponent("moved/Fwoop.app/Contents/Helpers/fwoop")
@@ -227,14 +227,14 @@ let shownMenu = built()
 check("the active computer's actions come first, and it's checked", Array(shownMenu.dropFirst().prefix(5)) == ["Paste from", "Write…", "Send Files…", "✓MacBook  ●", "Windows PC   Blocked by macOS"], "\(shownMenu)")
 check("it only shows shortcuts that work from anywhere", menu.items.filter { !$0.keyEquivalent.isEmpty }.map { $0.keyEquivalent } == ["v", "n"])
 check("the green dot says Reachable to screen readers", menu.items.contains { $0.accessibilityLabel() == "MacBook, Reachable" && $0.toolTip == "Reachable" })
-check("another computer has the same actions, gray if it can't be reached", under("Windows PC") == ["-Paste from", "-Write…", "-Send Files…", "Make Active", "Forget…", "-Local network: not reached yet"] && under("MacBook") == ["Forget…", "-Local network: 192.0.2.7"], "\(under("Windows PC")) \(under("MacBook"))")
+check("another computer has the same actions, gray if it can't be reached", under("Windows PC") == ["-Paste from", "-Write…", "-Send Files…", "Make Active", "Add Address…", "Forget…", "-Local network: not reached yet"] && under("MacBook") == ["Add Address…", "Forget…", "-Local network: Book.local (192.0.2.7)"], "\(under("Windows PC")) \(under("MacBook"))")
 let far = root.appendingPathComponent("far")
-try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"Old Mac\",\"why\":\"no answer\"},{\"name\":\"Server\",\"ssh\":\"me@server\",\"addr\":\"192.0.2.9:5000\",\"why\":\"no answer\"}]}'\n".write(to: far, atomically: true, encoding: .utf8)
+try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"Old Mac\",\"why\":\"no answer\"},{\"name\":\"Server\",\"address\":\"server.example.com\",\"addr\":\"192.0.2.9:5000\",\"why\":\"no answer\"},{\"name\":\"Travel\",\"addr\":\"192.0.2.10\",\"via\":\"address\",\"at\":\"198.51.100.4\"}]}'\n".write(to: far, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: far.path)
 let apart = Computers(core: Core(helper: far)); apart.check(); wait { apart.all.contains { apart.describe($0).hasPrefix("Offline") } }
 let farRows = apart.all.map { c in let i = NSMenuItem(); apart.fill(i, c); return i }
-check("one that doesn't answer is offline, and says why that might be", farRows.map { $0.attributedTitle!.string } == ["Old Mac   Offline", "Server   Offline, will try SSH"] && farRows.allSatisfy { $0.toolTip?.contains("asleep") == true } && apart.usable("Old Mac"), "\(farRows.map { $0.attributedTitle!.string })")
-check("its submenu says where it was, and its SSH address", apart.all.map { apart.routes($0) } == [["Local network: not reached yet"], ["Local network: last at 192.0.2.9:5000", "SSH: me@server"]], "\(apart.all.map { apart.routes($0) })")
+check("one that doesn't answer is offline, and says why that might be", farRows.map { $0.attributedTitle!.string } == ["Old Mac   Offline", "Server   Offline", "Travel  ●"] && farRows.prefix(2).allSatisfy { $0.toolTip?.contains("asleep") == true } && apart.usable("Old Mac"), "\(farRows.map { $0.attributedTitle!.string })")
+check("its submenu says where it was, and any other address", apart.all.map { apart.routes($0) } == [["Local network: not reached yet"], ["Local network: last at 192.0.2.9:5000", "Address: server.example.com"], ["Local network: last at 192.0.2.10", "Address: 198.51.100.4"]], "\(apart.all.map { apart.routes($0) })")
 let roaming = root.appendingPathComponent("roaming")
 try! "#!/bin/sh\ncase \"$*\" in *--check*) while [ ! -e \"$0.go\" ]; do sleep 0.05; done; echo '{\"peers\":[{\"name\":\"MacBook\",\"via\":\"lan\",\"addr\":\"192.0.2.44\"}]}';; *) echo '{\"peers\":[{\"name\":\"MacBook\",\"addr\":\"192.0.2.7\"}]}';; esac\n".write(to: roaming, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roaming.path)
@@ -303,7 +303,7 @@ final class SilentToast: Toast { var said: [String] = []; override func show(_ t
 let mine = computer("mine"), guest = computer("guest"), told = SilentToast()
 let watching = App(core: mine, settings: UserDefaults(suiteName: suite)!, tool: tool, toast: told), watchingMenu = NSMenu()
 watching.icon = MenuIcon { _ in }
-var running = false; mine.onEvent = { running = running || $0["event"] as? String == "ready"; watching.handle($0) }
+var running = false, minePort = 0; mine.onEvent = { if $0["event"] as? String == "ready" { running = true; minePort = $0["port"] as? Int ?? 0 }; watching.handle($0) }
 mine.start(name: "Mine"); wait { running }
 func rows() -> [String] { watching.menuNeedsUpdate(watchingMenu); return titles(watchingMenu) }
 let lonely = rows().contains("-Not Paired Yet") && watching.icon.look == .alone
@@ -312,7 +312,36 @@ _ = run(guest, ["name", "Guest"]); _ = run(guest, ["pair", code]); wait { watchi
 check("pairing from the command line updates the icon and the menu by itself", lonely && watching.icon.look == .paired && rows().contains { $0.hasPrefix("✓Guest") } && told.said == ["Paired with Guest"], "\(watching.icon.look) \(rows()) \(told.said)")
 _ = run(mine, ["forget", "Guest"]); wait { watching.icon.look == .alone }
 check("and so does forgetting", watching.icon.look == .alone && rows().contains("-Not Paired Yet") && told.said.count == 1, "\(watching.icon.look) \(rows())")
-mine.stop()
+// One that a search can't find, as on another network: it's given the address, and searches with a port of its own.
+let far2 = Core(helper: helper, environment: ["FWOOP_HOME": root.appendingPathComponent("far-home").path, "FWOOP_PORT": String(Int.random(in: 41000...60000)), "FWOOP_FIND_PORT": String(Int.random(in: 20000...40000))])
+_ = run(far2, ["name", "Far Mac"]); far2.onEvent = { _ in }; far2.start(name: "Far Mac")
+let wf = PairWindow(core: far2); var pairedFar = ""; wf.onPaired = { pairedFar = $0 }; wf.begin()
+code = ""; mine.run(["pair"], event: { code = $0["code"] as? String ?? code }) { _ in }; wait { !code.isEmpty }
+let tucked = wf.address.isHidden, tall = wf.window.contentView!.fittingSize; wf.awayButton.performClick(nil)
+wf.field.stringValue = code; wf.pair()
+check("on another network, the window asks for an address before trying", tucked && !wf.address.isHidden && wf.field.isEnabled && wf.progress.stringValue.isEmpty && wf.window.contentView!.fittingSize == tall, "\(wf.progress.stringValue)")
+wf.address.stringValue = "127.0.0.1:\(minePort)"; wf.pair(); let trying = wf.progress.stringValue
+save(wf.window.contentView!, "pair-away", dark: false, keep: true)
+let squashed = [wf.code, wf.field, wf.address, wf.awayButton].filter { $0.frame.height < $0.intrinsicContentSize.height - 0.5 }
+check("and everything in the window still fits", squashed.isEmpty, "\(squashed.map { ($0.frame.height, $0.intrinsicContentSize.height) })")
+wait(15) { !pairedFar.isEmpty }
+check("and pairs with a computer that a search can't find", trying == "Connecting to 127.0.0.1:\(minePort)…" && pairedFar == "Mine", "\(trying) \(pairedFar) \(wf.progress.stringValue)")
+_ = run(far2, ["peers", "--check"]); wait { rows().contains("✓Far Mac  ●") }
+check("both can then reach each other", rows().contains("✓Far Mac  ●"), "\(rows())")
+func farItems() -> [NSMenuItem] { _ = rows(); return watchingMenu.items.first { $0.title.hasPrefix("Far Mac") }?.submenu?.items ?? [] }
+func giveAddress(_ s: String?) -> String? { // Returns the message about it.
+    var was = ""; let n = told.said.count; watching.askAddress = { was = $1; return s }
+    guard let i = farItems().first(where: { $0.title.contains("Address…") }) else { return "no item" }
+    NSApp.sendAction(i.action!, to: i.target, from: i); if s == nil || s == was { wait(0.3) { false } } else { wait { told.said.count > n } }
+    return told.said.count > n ? told.said.last : nil
+}
+let firstTitle = farItems().map(\.title), cancelled = giveAddress(nil), refused = giveAddress("300.1")
+check("the menu can add an address, and says why one won't do", firstTitle.contains("Add Address…") && cancelled == nil && refused == "Address not saved", "\(firstTitle) \(cancelled ?? "-") \(refused ?? "-")")
+let kept = giveAddress(" 127.0.0.1:1 "), changed = farItems().map(\.title)
+check("one that doesn't answer is saved anyway, and says so", kept == "Saved, but it doesn't work right now" && changed.contains("Change Address…") && changed.contains("Address: 127.0.0.1:1"), "\(kept ?? "-") \(changed)")
+let gone1 = giveAddress(""); wait { farItems().contains { $0.title == "Add Address…" } }
+check("and an address can be taken away", gone1 == "Address removed" && farItems().contains { $0.title == "Add Address…" }, "\(gone1 ?? "-") \(farItems().map(\.title))")
+far2.stop(); mine.stop()
 
 // Updates. A stand-in answers for GitHub, so nothing here uses the internet.
 var questions: [URLRequest] = [], reply: ((Data?, URLResponse?, Error?) -> Void)?

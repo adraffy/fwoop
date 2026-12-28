@@ -5,11 +5,13 @@ use anyhow::{anyhow, bail, Result};
 use snow::{Builder, HandshakeState, Keypair, TransportState};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PAIRED: &str = "Noise_IK_25519_AESGCM_SHA256";
 const PAIRING: &str = "Noise_XXpsk3_25519_AESGCM_SHA256";
 const PROLOGUE: &[u8] = b"fwoop/1";
+/// The size of the first message from someone with a code: a key and a seal. From a paired computer it's 96.
+const PAIRING_FIRST: u16 = 32 + 16;
 const MAX_FRAME: usize = 65535;
 const MAX_PLAIN: usize = MAX_FRAME - 16;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -70,6 +72,20 @@ fn finish(tcp: TcpStream, hs: HandshakeState) -> Result<Secure> {
 
 fn remote_key(hs: &HandshakeState) -> Result<String> {
     Ok(hex::encode(hs.get_remote_static().ok_or_else(|| anyhow!("no key from the other side"))?))
+}
+
+/// Whether a caller has a pairing code, rather than being paired already. Looks without taking anything.
+pub fn has_code(tcp: &TcpStream) -> io::Result<bool> {
+    prepare(tcp)?;
+    let (mut len, start) = ([0u8; 2], Instant::now());
+    loop {
+        match tcp.peek(&mut len)? {
+            2 => return Ok(u16::from_be_bytes(len) == PAIRING_FIRST),
+            0 => return Ok(false),
+            _ if start.elapsed() > HANDSHAKE_TIMEOUT => return Ok(false),
+            _ => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
 }
 
 /// Connects to a computer we've paired with. Fails unless it holds the expected key.

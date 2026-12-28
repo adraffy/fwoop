@@ -1,5 +1,5 @@
 //! The conversation between two computers. It runs over any two-way stream, so the
-//! same code serves the local network and SSH.
+//! same code serves any connection.
 //!
 //! Files start with a list of what's coming. The other side answers with a hash of whatever it already has of
 //! that, whole or in part, and only the rest is sent. That makes a changed folder quick, and lets a dropped
@@ -51,11 +51,19 @@ fn zero(n: &u64) -> bool {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Msg {
-    Ping,
+    /// "Are you there?" It also says how to get back, for a computer that a search doesn't reach.
+    Ping {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
+    },
     Pong {
         name: String,
         #[serde(default)]
         v: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
     },
     /// "Here come some things for you."
     Push {
@@ -69,18 +77,23 @@ pub enum Msg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         again: Option<String>,
     },
-    /// Over SSH only, where the login already proves who is asking.
-    Pair { name: String, key: String, secret: String },
-    Paired { name: String, key: String },
-    /// From this computer's own SSH helper to its running app.
-    Landed {
-        from: String,
-        paths: Vec<PathBuf>,
-        #[serde(default)]
-        already: u64,
-        #[serde(default)]
-        replaced: u64,
+    /// Only after both sides have proved they know the one-time code.
+    Pair {
+        name: String,
+        key: String,
+        secret: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
     },
+    Paired {
+        name: String,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
+    },
+    /// To this computer's own running app: a code is showing, so pass on anyone who arrives with one. It counts
+    /// for as long as the connection stays open.
+    Showing { port: u16 },
     /// To this computer's own running app: the list of paired computers has changed, so read it again.
     PeersChanged {
         #[serde(default)]

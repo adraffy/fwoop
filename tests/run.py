@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Runs two separate Fwoop computers on this Mac and checks LAN, SSH and security.
-Everything lives in a temporary folder. The SSH server is private to this test and
-only listens on 127.0.0.1, so your Mac's own settings and SSH keys aren't touched.
+"""Runs separate Fwoop computers on this Mac and checks finding, addresses, transfers and security.
+Everything lives in a temporary folder, so your own Fwoop, its settings and your files aren't touched.
 
 Runs every part at once, then the speed check alone so its numbers are fair.
-Usage: run.py [pair|lan|ssh|many|speed]"""
-import getpass, hashlib, json, os, pathlib, re, select, shutil, socket, subprocess, sys, tempfile, threading, time
+Usage: run.py [pair|lan|address|many|speed]"""
+import hashlib, json, os, pathlib, re, select, shutil, socket, subprocess, sys, tempfile, threading, time
 
 BIN = str(pathlib.Path(__file__).resolve().parent.parent / "core/target/release/fwoop")
-PARTS = ["pair", "lan", "ssh", "many"]
+PARTS = ["pair", "lan", "address", "many"]
 if len(sys.argv) < 2:
     runs = [subprocess.Popen([sys.executable, __file__, p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for p in PARTS]
     bad = 0
@@ -30,10 +29,11 @@ def free_port():
 FIND = free_port()
 
 class Computer:
-    def __init__(self, name):
+    def __init__(self, name, find=None):
+        """Computers with a different `find` can't find each other by searching, as if on different networks."""
         self.name, self.home, self.port = name, T / name, free_port()
         self.trash = T / f"{name}-trash"; self.trash.mkdir()     # so your real Trash is left alone
-        self.env = {**os.environ, "FWOOP_HOME": str(self.home), "FWOOP_PORT": str(self.port), "FWOOP_FIND_PORT": str(FIND), "FWOOP_TRASH": str(self.trash), "FWOOP_RETRY_SECONDS": "2"}
+        self.env = {**os.environ, "FWOOP_HOME": str(self.home), "FWOOP_PORT": str(self.port), "FWOOP_FIND_PORT": str(find or FIND), "FWOOP_TRASH": str(self.trash), "FWOOP_RETRY_SECONDS": "2"}
         self.clip, self.events, self.p = {}, [], None
         self.run("name", name)
     def run(self, *a, input=None, env={}, cwd=None):
@@ -81,7 +81,7 @@ try:
     a, b, stranger = Computer("mini"), Computer("book"), Computer("stranger")
 
     p, real, _ = pair(a, b, "00000-00000") if PART == "lan" else (None, None, None)
-    if PART in ("many",):
+    if PART in ("many", "speed"):
         pair(a, b)
     if PART == "lan":
         r = b.json("pair", "00000-00000")
@@ -117,9 +117,10 @@ try:
         check("both apps hear about it without being asked", hears(a, "book") and hears(b, "mini"))
         own.terminate(); own.wait(5)
         for x, y in ((a, "book"), (b, "mini")):
-            r = x.json("peers", "--check", "--via", "lan")["peers"]
+            r = x.json("peers", "--check")["peers"]
             check(f"{x.name} sees {y} straight away, without a restart", [(q["name"], q["via"]) for q in r] == [(y, "LAN")], str(r))
-            check(f"and says where {y} is", r[0]["addr"].endswith(f":{(a if y == 'mini' else b).port}") and r[0]["ssh"] is None, r[0]["addr"])
+            check(f"and says where {y} is", r[0]["addr"].endswith(f":{(a if y == 'mini' else b).port}") and r[0]["at"] == r[0]["addr"], r[0]["addr"])
+            check("and what it's called there", re.fullmatch(r"[A-Za-z0-9-]+\.local", r[0]["host"] or "") is not None and r[0]["address"] is None)
         p, e = show(a)
         for _ in range(5): stranger.json("pair", "00000-00000")
         said = [json.loads(l) for l in p.stdout]
@@ -159,7 +160,7 @@ try:
         check("a folder you choose is used at once", r["path"] == str(new.resolve()) and (new / "one.txt").read_text() == "first", str(r))
         r = b.json("folder", T / "missing"); check("a missing folder is refused", r["event"] == "error" and b.json("folder")["path"] == str(new.resolve()), r.get("message"))
 
-    b_started = PART not in ("ssh", "pair")
+    b_started = PART != "pair"
     if b_started: b.serve()
     src = T / "src"; (src / "Trip/photos/empty").mkdir(parents=True)
     (src / "Trip/notes é 日本.txt").write_text("hello"); (src / "Trip/photos/a.bin").write_bytes(os.urandom(3_000_000))
@@ -290,86 +291,65 @@ try:
         check("what nobody carries on with is cleaned up", len(left) == 1 and swept and unfinished() == {}, f"{len(left)} left, then {len(hidden())}")
         cut.update(times=0)
 
-    if PART in ("ssh", "speed"):
-        d = T / "ssh"; d.mkdir(mode=0o700); port = free_port()
-        for k in ("host", "user"): subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", d / k], check=True)
-        shutil.copy(d / "user.pub", d / "authorized_keys")
-        (d / "sshd_config").write_text(f"ListenAddress 127.0.0.1\nPort {port}\nHostKey {d}/host\nAuthorizedKeysFile {d}/authorized_keys\nPidFile none\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nStrictModes no\n")
-        host = " ".join((d / "host.pub").read_text().split()[:2]); (d / "known_hosts").write_text(f"[127.0.0.1]:{port} {host}\n")
-        (d / "config").write_text(f"Host book-ssh\n HostName 127.0.0.1\n Port {port}\n User {getpass.getuser()}\n IdentityFile {d}/user\n IdentitiesOnly yes\n IdentityAgent none\n UserKnownHostsFile {d}/known_hosts\n GlobalKnownHostsFile /dev/null\n StrictHostKeyChecking yes\n")
-        procs.append(subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", d / "sshd_config"], stderr=open(d / "log", "w")))
-        wait(lambda: socket.socket().connect_ex(("127.0.0.1", port)) == 0)
-        ssh = {"FWOOP_SSH": f"ssh -F {d}/config"}
-        remote = f"echo Welcome to book; FWOOP_FIND_PORT={FIND} FWOOP_HOME={b.home} FWOOP_PORT={b.port} '{BIN}' stdio"
-        c = Computer("work")
-        r = c.json("pair", "--ssh", "book-ssh", "--ssh-command", remote, env=ssh)
-        check("pairs through SSH with no code", r == {"event": "paired", "name": "book"}, str(r)[:200] if r["event"] != "paired" else "")
-    if PART == "ssh":
-        n = len(tree(b.inbox)); r = c.json("send", src / "Trip", env=ssh)
-        check("falls back to SSH when the app isn't running there", r.get("via") == "SSH" and tree(b.inbox / r["names"][0]) == want, str(r)[:160])
-        r = c.json("paste", here, env=ssh); check("explains why the clipboard isn't available", "isn't running" in r.get("message", ""), r.get("message"))
-        b.serve(); b.clip = {"files": [str(src / "Trip")]}
-        r = c.json("paste", here, "--via", "ssh", env=ssh)
-        check("copy there, paste here over SSH", r.get("via") == "SSH" and tree(pathlib.Path(r["paths"][0])) == want, str(r)[:160])
-        seen = len(b.events); c.json("send", src / "one.txt", "--via", "ssh", env=ssh)
-        check("the app hears about SSH arrivals", wait(lambda: any(e["event"] == "received" for e in b.events[seen:])))
-        seen = len(b.events); r = c.json("send", src / "one.txt", "--via", "ssh", env=ssh)
-        check("an exact copy over SSH isn't added twice", r.get("already") == 1 and not (b.inbox / "one 2.txt").exists() and wait(lambda: any(e.get("already") == 1 for e in b.events[seen:])), str(r)[:160])
-        c.json("send", "--clipboard", "--via", "ssh", input="via ssh", env=ssh)
-        check("text reaches the other clipboard over SSH", wait(lambda: any(e.get("text") == "via ssh" for e in b.events)))
-        film = src / "film.mov"
-        def drop(where, *args):
-            """Ends the SSH program partway through, as when a connection dies."""
-            film.write_bytes(os.urandom(200_000_000))
-            p = subprocess.Popen([BIN, *map(str, args), "--via", "ssh", "--json"], env={**c.env, **ssh}, stdout=subprocess.PIPE, text=True); procs.append(p)
-            wait(lambda: any(f.stat().st_size > 40_000_000 for f in where.glob(".fwoop-*/files/*")), 20)
-            cut = subprocess.run(["pkill", "-P", str(p.pid)]).returncode == 0
-            return cut, [json.loads(l) for l in p.communicate(timeout=60)[0].splitlines()]
-        same = lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).digest() == hashlib.sha256(film.read_bytes()).digest()
-        cut, out = drop(b.inbox, "send", film); r = out[-1]
-        check("a send over SSH carries on after a drop", cut and r["event"] == "sent" and r["reused"] > 30_000_000 and {"event": "waiting"} in out and same(b.inbox / "film.mov") and not list(b.inbox.glob(".fwoop-*")), str(r)[:200])
-        b.clip = {"files": [str(film)]}; b.events.clear(); cut, out = drop(here, "paste", here); r = out[-1]
-        check("and so does a paste", cut and r["event"] == "pasted" and r["reused"] > 30_000_000 and same(here / "film.mov") and sum(e["event"] == "clipboard_wanted" for e in b.events) == 1, str(r)[:200])
-        said = c.run("peers", "--check", "--via", "ssh", env=ssh).stdout
-        check("it says which address SSH uses", "over SSH at book-ssh" in said and c.json("peers")["peers"][0]["ssh"] == "book-ssh", said.strip())
-        r = c.json("send", src / "one.txt", env=ssh)
-        check("the same pairing also works over LAN", r.get("via") == "LAN", str(r)[:160])
-        # A Mac with the app in an odd place and no fwoop command. This stand-in for ssh runs the command here, with a bare
-        # PATH and HOME in this test's folder, so your real settings are safe.
-        far = T / "far home"; far.mkdir(); odd = T / "Odd Place/Fwoop.app/Contents/Helpers"; odd.mkdir(parents=True); shutil.copy2(BIN, odd / "fwoop")
-        env = {k: v for k, v in os.environ.items() if k != "FWOOP_HOME"} | {"HOME": str(far), "PATH": "/usr/bin:/bin", "FWOOP_PORT": str(free_port()), "FWOOP_FIND_PORT": str(free_port())}
-        script = T / "bare-ssh"; script.write_text("#!/usr/bin/env python3\nimport os, sys\n" + f"os.execve('/bin/sh', ['sh', '-c', sys.argv[-1]], {env!r})\n"); script.chmod(0o755)
-        link = far / ".fwoop/fwoop"; bare = {"FWOOP_SSH": str(script)}; seeker = Computer("seeker")
-        app = subprocess.Popen([odd / "fwoop", "serve", "--app", "--name", "far"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True); procs.append(app)
-        app.stdout.readline(); r = seeker.json("pair", "--ssh", "me@far", env=bare)
-        check("SSH finds the app wherever it is, without the fwoop command", r == {"event": "paired", "name": "far"} and os.readlink(link) == str((odd / "fwoop").resolve()), str(r))
-        app.stdin.close(); app.wait(5); moved = T / "Moved/Fwoop.app/Contents/Helpers"; moved.mkdir(parents=True); (odd / "fwoop").rename(moved / "fwoop")
-        app = subprocess.Popen([moved / "fwoop", "serve", "--app"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True); procs.append(app); app.stdout.readline()
-        r = seeker.json("send", src / "one.txt", "--via", "ssh", env=bare)
-        check("and again after the app moves", r["event"] == "sent" and os.readlink(link) == str((moved / "fwoop").resolve()), str(r)[:200])
-        app.stdin.close(); app.wait(5)
-        if not any(os.access(p, os.X_OK) for p in ("/opt/homebrew/bin/fwoop", "/usr/local/bin/fwoop", "/Applications/Fwoop.app/Contents/Helpers/fwoop")):
-            link.unlink(); r = seeker.json("peers", "--check", "--via", "ssh", env=bare)["peers"][0]
-            check("if it was never opened there, it says to open it", "Open the Fwoop app" in r["why"], r["why"])
+    if PART == "address":
+        # b is somewhere that a's searches don't reach.
+        a = Computer("away", find=free_port()); a.serve(); there = f"localhost:{b.port}"
+        def show(c):
+            p = subprocess.Popen([BIN, "pair", "--json"], env=c.env, stdout=subprocess.PIPE, text=True); procs.append(p)
+            return p, json.loads(p.stdout.readline())["code"]
+        enter = lambda c, code, at, **k: subprocess.Popen([BIN, "pair", code, "--at", at, "--json"], env=c.env, stdout=subprocess.PIPE, text=True)
+        said = lambda p: json.loads(p.communicate(timeout=30)[0].splitlines()[-1])
+        knock = lambda n: (lambda s: (s.settimeout(3), s.sendall(n.to_bytes(2, "big") + os.urandom(n)), s.recv(99))[-1])(socket.create_connection(("127.0.0.1", b.port)))
+        check("a stranger with a made-up code gets no answer when none is showing", knock(48) == b"")
+        # These each take a while to give up, so they run together.
+        lost = [enter(stranger, "00000-00000", at) for at in (there, "nowhere.invalid", f"127.0.0.1:{free_port()}")]
+        no_code, no_name, shut = [said(p)["message"] for p in lost]
+        check("says when that computer isn't showing a code", "isn't showing a code" in no_code, no_code)
+        check("says when there's no such name", "couldn't look up nowhere.invalid" in no_name, no_name)
+        check("says when nothing is listening there", "refused" in shut and "Fwoop is open" in shut, shut)
+        p, code = show(b); r = said(enter(a, "00000-00000", there))
+        check("a wrong code is refused at an address too", "didn't work" in r["message"] and json.loads(p.stdout.readline()) == {"event": "wrong_code", "left": 4}, r["message"])
+        r = said(enter(a, code, "someone@" + there))
+        check("pairs with a computer that a search can't find", r == {"event": "paired", "name": "book"} and json.loads(p.stdout.readline()) == {"event": "paired", "name": "away"}, str(r))
+        p.wait(5); check("a used code stops working", "isn't showing a code" in said(enter(stranger, code, there))["message"])
+        p, code = show(b); p.kill(); p.wait(5); check("and so does one that was closed", "isn't showing a code" in said(enter(stranger, code, there))["message"] and stranger.json("peers")["peers"] == [])
 
-        d = Computer("travel"); r = d.json("pair", "--ssh", "book-ssh", "--ssh-command", remote, env=ssh)
-        check("the app hears when a computer pairs with it through SSH", r["event"] == "paired" and wait(lambda: {"event": "peers", "added": "travel"} in b.events), str(r))
-        b.run("forget", "travel"); check("and when one is forgotten", wait(lambda: {"event": "peers", "added": None} in b.events))
-        r = c.json("pair", "--ssh", "-oProxyCommand=touch /tmp/x", env=ssh); check("a host can't smuggle in SSH options", "valid" in r.get("message", ""))
-        r = c.json("pair", "--ssh", "nowhere.invalid", env=ssh); check("a bad host gives a clear error", r["event"] == "error", r.get("message"))
+        lost = b.json("peers", "--check")["peers"][0]; check("the other one can't get back yet", lost["via"] is None and ("not found" in lost["why"] or "Local Network" in lost["why"]), lost["why"])
+        r = a.json("peers", "--check")["peers"][0]
+        check("the address is kept, and used", (r["address"], r["via"], r["at"], r["addr"]) == (there, "address", there, None), str(r))
+        check("the other app hears that there's a way back", wait(lambda: {"event": "peers", "added": None} in b.events))
+        r = b.json("peers", "--check")["peers"][0]
+        check("and gets back without being given an address", (r["address"], r["via"], r["at"]) == (None, "address", f"127.0.0.1:{a.port}"), str(r))
+        r = a.json("send", src / "Trip"); check("a folder arrives there", r.get("via") == "address" and tree(b.inbox / "Trip") == want, str(r)[:200])
+        a.clip = {"text": "from away"}; r = b.json("paste", here); check("and pasting works in the other direction", r.get("text") == "from away" and r["at"].endswith(str(a.port)), str(r)[:200])
+
+        # b finds c by searching, so an address doesn't get in the way.
+        c = Computer("home"); c.serve(); pair(b, c); r = c.json("address", "book", there)
+        check("an address can be added later", r == {"event": "address", "name": "book", "address": there, "why": None}, str(r))
+        r = c.json("peers", "--check")["peers"][0]; check("the local network is still used first", r["via"] == "LAN" and r["address"] == there, str(r))
+        r = c.json("address", "book", f"127.0.0.1:{a.port}"); check("the wrong computer at an address is noticed", "isn't book" in r["why"], r["why"])
+        r = c.json("send", src / "one.txt"); check("and never sent anything", r["event"] == "sent" and r["via"] == "LAN" and not (a.inbox / "one.txt").exists())
+        bad = [c.json("address", "book", w)["event"] for w in ("-oProxyCommand=x", "a b", "::1", "http://mac", "mac:99999")]
+        check("anything that isn't a name or address is refused, and changes nothing", set(bad) == {"error"} and c.json("address", "book")["address"] == f"127.0.0.1:{a.port}", str(bad))
+        c.json("address", "book", "off"); check("an address can be taken away", c.json("address", "book")["address"] is None)
+        b.run("forget", "home"); check("the app hears when one is forgotten", wait(lambda: b.events[-1] == {"event": "peers", "added": None}))
+
+        # From versions with SSH.
+        def older(d): d[0].pop("address", None); d[0].update(ssh="me@mac.example.com", ssh_command="x")
+        c.edit_peers(older); check("an SSH address from an older version becomes an ordinary one", c.json("peers")["peers"][0]["address"] == "mac.example.com")
+        c.edit_peers(lambda d: d[0].update(ssh="nickname")); check("but not a nickname from SSH's settings", c.json("peers")["peers"][0]["address"] is None)
+        c.stop(); os.symlink("/nowhere", c.home / "fwoop"); c.events.clear(); c.serve(); check("and its link for SSH is cleared away", not (c.home / "fwoop").is_symlink())
 
     if PART == "speed":
         huge = T / "huge.bin"
         with open(huge, "wb") as fh:
             blk = os.urandom(1 << 20)
             for _ in range(300): fh.write(blk)
-        for via in ("lan", "ssh"):
-            (b.inbox / "huge.bin").unlink(missing_ok=True)
-            out = [json.loads(l) for l in c.run("send", huge, "--via", via, "--json", env=ssh).stdout.splitlines()]; r = out[-1]
-            steps = [(e["bytes"], e["total"], e["name"]) for e in out if e["event"] == "progress"]
-            check(f"the sender can follow it over {via}", steps and steps == sorted(steps) and all(0 < n < t == 300 << 20 and w == "huge.bin" for n, t, w in steps), f"{len(steps)} reports")
-            check(f"300 MB over {via}", r.get("bytes") == 300 << 20, f"{(300 << 20) / 1e6 / (r['ms'] / 1000):.0f} MB/s" if "ms" in r else str(r)[:160])
-        r = c.json("send", huge); check("sending the same 300 MB again only compares it", r["reused"] == 300 << 20 and r["already"] == 1, f"{r['ms']} ms")
+        out = [json.loads(l) for l in a.run("send", huge, "--json").stdout.splitlines()]; r = out[-1]
+        steps = [(e["bytes"], e["total"], e["name"]) for e in out if e["event"] == "progress"]
+        check("the sender can follow it", steps and steps == sorted(steps) and all(0 < n < t == 300 << 20 and w == "huge.bin" for n, t, w in steps), f"{len(steps)} reports")
+        check("300 MB", r.get("bytes") == 300 << 20, f"{(300 << 20) / 1e6 / (r['ms'] / 1000):.0f} MB/s" if "ms" in r else str(r)[:160])
+        r = a.json("send", huge); check("sending the same 300 MB again only compares it", r["reused"] == 300 << 20 and r["already"] == 1, f"{r['ms']} ms")
         steps = [(e["bytes"], e["total"], e["name"]) for e in b.events if e["event"] == "receiving"]
         check("the receiving app can follow it too", steps and all(0 < n <= t == 300 << 20 and w == "huge.bin" for n, t, w in steps), f"{len(steps)} reports")
     if PART == "many":
@@ -384,6 +364,5 @@ try:
 finally:
     for p in procs:
         if p.poll() is None: p.terminate()
-    if failed and (T / "ssh/log").exists(): print((T / "ssh/log").read_text()[-1500:])
     shutil.rmtree(T, ignore_errors=True)
 print(f"{PART}: {'all passed' if not failed else 'FAILED: ' + ', '.join(failed)}"); sys.exit(bool(failed))

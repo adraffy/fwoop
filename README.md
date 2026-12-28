@@ -2,7 +2,7 @@
 
 # Fwoop
 
-Sends files, folders and text straight between your own computers, over the local network or SSH.
+Sends files, folders and text straight between your own computers, on the same network or at an address you choose.
 
 <img src="mac/Icon/tour.png" alt="Four things Fwoop does. Copy on one Mac, then press Control-Option-V to paste on another. Drag a folder to the drop zone at the screen edge. Write a note that arrives as a file or on the other clipboard. See a transfer's percentage in the menu bar, with details in the menu.">
 
@@ -37,7 +37,7 @@ Without it, Fwoop puts things on your clipboard and you press Command-V. You als
 while it's fetching, or if it takes more than 5 seconds. Each new build needs this switched on again.
 
 The menu lists your paired computers and shows a green dot beside each one it can reach on this network, or **Offline**.
-Each one's submenu shows its address, and its SSH address if it has one, to help find out what's wrong.
+Each one's submenu shows where it is, to help find out what's wrong.
 The one with the checkmark is active: the shortcuts use it. To switch, choose **Make Active** under another one.
 
 The menu bar icon shows how things are:
@@ -53,10 +53,9 @@ A short fwoop goes up when something has been sent, and comes down when somethin
 it off, uncheck **Sounds** in the menu.
 
 If macOS is blocking the local network, the menu grays out what can't work and offers **Allow Local Network**.
-Computers that are also set up for SSH stay usable. A note that doesn't send comes back, so you don't lose it.
+Computers that have an address stay usable. A note that doesn't send comes back, so you don't lose it.
 
-If macOS won't let Fwoop use Downloads, files go to a `Fwoop` folder in your home folder instead. That's
-normal for files sent over SSH, because macOS usually keeps SSH logins out of Downloads.
+If macOS won't let Fwoop use Downloads, files go to a `Fwoop` folder in your home folder instead.
 
 To see if there's a newer version, choose **Check for Updates**. If there is one, it offers to open the download page.
 
@@ -67,15 +66,27 @@ Choose **Install Command Line Tool** to use `fwoop` in Terminal, with the same p
 fwoop send report.pdf Photos      # files and folders
 fwoop paste                       # what's on the other computer's clipboard, into this folder
 echo "hello" | fwoop send --text  # typed or piped text, as a file
-fwoop peers --check               # who's reachable
+fwoop peers --check               # who's reachable, and where
+fwoop address macbook NAME        # where to find it on other networks
 ```
 
 With more than one computer paired, add `--to NAME` or `--from NAME`. Run `fwoop help` for the rest. macOS may ask
 to let Terminal use the local network the first time.
 
-## SSH
-Choose **Pair > Pair through SSH instead** and enter `user@host`. Open Fwoop there at least once first. You must
-be able to log in with a key. Fwoop tries the local network first, then SSH.
+## On different networks
+On the same network, Fwoop finds your other computers by itself. Anywhere else, it needs a name or IP address that leads
+to the other computer. [Tailscale](https://tailscale.com) is the easiest way to get one, because it works from anywhere
+without changing your router.
+
+- **Already paired:** choose **Add Address** in that computer's submenu.
+- **Not paired yet:** choose **Pair**, then **It's on another network**, and enter the address with the code.
+  Both need a version after 0.1.2.
+
+The local network is still tried first. You usually need to do this on only one of the two: once it has connected, the
+other one knows the way back.
+
+Fwoop uses port 47801 for everything. If you forward it through a router instead, forward TCP port 47801 to the computer.
+If you had to choose a different port, add it to the address, like `home.example.com:5000`.
 
 ## Security
 - Pairing saves each computer's public key. Addresses are only hints about where to look.
@@ -83,6 +94,8 @@ be able to log in with a key. Fwoop tries the local network first, then SSH.
 - The pairing code works once, for 3 minutes, and stops after 5 wrong tries.
 - Searching the network sends random-looking data, not names or keys. Someone on the same network
   can still tell that Fwoop is running.
+- An address you add is looked up like any other name, so the network you're on can see it. Fwoop still checks the
+  other computer's key, so a wrong or hijacked address can't get in or read anything.
 - Fwoop contacts the internet only when you choose **Check for Updates**, which asks GitHub for the newest version. It
   never checks by itself.
 - Paired computers can read your clipboard and send you files without asking. Only pair your own.
@@ -94,7 +107,7 @@ Run `mac/build.sh`, which makes `mac/build/Fwoop.app`. It needs [Rust](https://r
 tools (`xcode-select --install`). The app only runs on Macs with the same kind of chip as the one that built it.
 
 ## Layout
-- `core/`: Rust. Pairing, encryption, LAN, SSH and files. Also a command line tool; run `fwoop help`.
+- `core/`: Rust. Pairing, encryption, connections and files. Also a command line tool; run `fwoop help`.
 - `mac/`: Swift. Menu bar, shortcuts, drop zone, note window and clipboard. It runs the core and swaps JSON lines
   with it, which is how a Windows app would work too.
 - `tests/run.py` checks the core. `tests/app.sh` checks the Mac app.

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone)]
@@ -27,19 +28,53 @@ pub struct Settings {
     pub replace: bool,
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
 pub struct Peer {
     pub name: String,
     /// Public key. This is the computer's identity: names and addresses can change.
     pub key: String,
     /// Shared by the two computers, used only to recognise each other on a network.
     pub secret: String,
+    /// Where it last answered a search on the local network.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_addr: Option<String>,
+    /// Where it last connected from, which can be somewhere a search doesn't reach.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<String>,
+    /// A name or IP address you gave it, for when it's on another network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// What it's called on a local network, like Mac-mini.local. Only for showing: looking it up would tell everyone
+    /// on the network which computer you're looking for, and a search doesn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// From versions that could use SSH. The name in it becomes the address.
+    #[serde(default, skip_serializing)]
     pub ssh: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ssh_command: Option<String>,
+}
+
+/// A name that's safe to show, or nothing.
+pub fn local_name(s: &str) -> Option<String> {
+    let s = s.trim().trim_end_matches(".local");
+    let fine = (1..=63).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    fine.then(|| format!("{s}.local"))
+}
+
+/// What this computer is called on a local network.
+pub fn host() -> Option<String> {
+    static HOST: OnceLock<Option<String>> = OnceLock::new();
+    let ask = || {
+        // On a Mac, the usual host name can be one the network handed out.
+        #[cfg(target_os = "macos")]
+        let name = {
+            let out = std::process::Command::new("/usr/sbin/scutil").args(["--get", "LocalHostName"]).output().ok()?;
+            String::from_utf8(out.stdout).ok()?
+        };
+        #[cfg(not(target_os = "macos"))]
+        let name = gethostname::gethostname().into_string().ok()?;
+        local_name(&name)
+    };
+    HOST.get_or_init(ask).clone()
 }
 
 /// Seconds since 1970.
@@ -94,19 +129,6 @@ impl Home {
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
         }
         Ok(Home { dir })
-    }
-
-    /// Leaves a link to this program where an SSH login can find it, since the app can be in any folder.
-    #[cfg(unix)]
-    pub fn leave_link(&self) -> Result<()> {
-        let (me, link) = (std::env::current_exe()?.canonicalize()?, self.dir.join("fwoop"));
-        if fs::read_link(&link).ok().as_ref() != Some(&me) {
-            let new = self.dir.join(format!("fwoop.tmp{}", std::process::id()));
-            let _ = fs::remove_file(&new);
-            std::os::unix::fs::symlink(&me, &new)?;
-            fs::rename(&new, &link)?; // In one step, so there's always one to find.
-        }
-        Ok(())
     }
 
     /// Runs `f` while holding a lock, so the app and the command line can't overwrite each other.
@@ -165,8 +187,7 @@ impl Home {
         })
     }
 
-    /// Where received files go right now. macOS can refuse access to Downloads, and always does for
-    /// some SSH logins, so unless you chose a folder yourself there's a second choice.
+    /// Where received files go right now. macOS can refuse access to Downloads, so unless you chose a folder yourself there's a second choice.
     pub fn inbox(&self) -> Result<PathBuf> {
         let dir = self.chosen_inbox()?;
         match writable(&dir) {
@@ -203,11 +224,17 @@ impl Home {
     }
 
     pub fn peers(&self) -> Result<Vec<Peer>> {
-        match fs::read(self.dir.join("peers.json")) {
-            Ok(b) => serde_json::from_slice(&b).context("peers.json is damaged"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-            Err(e) => Err(e.into()),
+        let mut peers: Vec<Peer> = match fs::read(self.dir.join("peers.json")) {
+            Ok(b) => serde_json::from_slice(&b).context("peers.json is damaged")?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+            Err(e) => return Err(e.into()),
+        };
+        for p in &mut peers {
+            // One without a dot is probably a nickname from SSH's own settings.
+            let old = p.ssh.take().and_then(|s| crate::lan::clean_address(&s).ok()).filter(|a| a.contains('.'));
+            p.address = p.address.take().or(old);
         }
+        Ok(peers)
     }
 
     fn edit_peers<T>(&self, f: impl FnOnce(&mut Vec<Peer>) -> T) -> Result<T> {
@@ -224,8 +251,9 @@ impl Home {
         self.edit_peers(|peers| {
             if let Some(old) = peers.iter().find(|p| p.key == new.key) {
                 new.last_addr = new.last_addr.or(old.last_addr.clone());
-                new.ssh = new.ssh.or(old.ssh.clone());
-                new.ssh_command = new.ssh_command.or(old.ssh_command.clone());
+                new.seen = new.seen.or(old.seen.clone());
+                new.address = new.address.or(old.address.clone());
+                new.host = new.host.or(old.host.clone());
             }
             peers.retain(|p| p.key != new.key);
             let base = new.name.clone();
@@ -239,15 +267,23 @@ impl Home {
         })
     }
 
-    pub fn remember_addr(&self, key: &str, addr: &str) -> Result<()> {
-        if self.peers()?.iter().any(|p| p.key == key && p.last_addr.as_deref() == Some(addr)) {
-            return Ok(());
+    /// Changes what's known about a computer. Writes the file only if that makes a difference, and says if it did.
+    pub fn update_peer(&self, key: &str, f: impl Fn(&mut Peer)) -> Result<bool> {
+        let new = |p: &Peer| {
+            let mut n = p.clone();
+            f(&mut n);
+            n
+        };
+        if !self.peers()?.iter().any(|p| p.key == key && new(p) != *p) {
+            return Ok(false);
         }
-        self.edit_peers(|peers| {
-            if let Some(p) = peers.iter_mut().find(|p| p.key == key) {
-                p.last_addr = Some(addr.to_string());
-            }
-        })
+        self.edit_peers(|peers| peers.iter_mut().filter(|p| p.key == key).for_each(|p| *p = new(p)))?;
+        Ok(true)
+    }
+
+    /// Where the running copy of Fwoop listens.
+    pub fn port(&self) -> Option<u16> {
+        fs::read_to_string(self.dir.join("port")).ok()?.trim().parse().ok()
     }
 
     pub fn forget(&self, name: &str) -> Result<bool> {
@@ -273,6 +309,20 @@ impl Home {
                 1 => Ok(peers[0].clone()),
                 _ => Err(anyhow!("which computer? use --to with one of: {}", names())),
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_names_are_only_names() {
+        assert_eq!(local_name("Mac-mini\n").as_deref(), Some("Mac-mini.local"));
+        assert_eq!(local_name("Mac-mini.local").as_deref(), Some("Mac-mini.local"));
+        for bad in ["", ".local", "a.example.com", "a b", "a\u{202e}b", "<b>", &"a".repeat(64)] {
+            assert_eq!(local_name(bad), None, "{bad}");
         }
     }
 }

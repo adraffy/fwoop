@@ -1,23 +1,22 @@
 # Fwoop: notes for coding agents
 
 Fwoop moves files, folders and text straight between one person's own computers, over the local network or
-SSH. The goal is the least possible friction: pair once, then copy here and paste there. See `README.md`
+at an address they give. The goal is the least possible friction: pair once, then copy here and paste there. See `README.md`
 for how people use it.
 
 ## Layout
 - `core/`: Rust. One program, `fwoop`, that is both the command line tool and the app's background helper.
   - `config.rs`: this computer's key, settings and paired computers, stored in `~/.fwoop`
   - `secure.rs`: encrypted connections (Noise protocol, through the `snow` crate)
-  - `lan.rs`: finding and reaching computers on the local network
-  - `ssh.rs`: the same conversation through `ssh host fwoop stdio`
-  - `pair.rs`: pairing by one-time code or through SSH
+  - `lan.rs`: finding and reaching computers, on the local network or at an address
+  - `pair.rs`: pairing by one-time code
   - `wire.rs`: messages, comparing and sending. Works over any two-way stream.
   - `receive.rs`: receiving, and offering what's already here so it isn't sent again
   - `staging.rs`: the hidden folder things arrive in, which outlives a dropped connection
   - `land.rs`: putting what arrived in its folder: exact copies, numbered names, replacing and the Trash
-  - `serve.rs`: the long-running helper, and the far end of an SSH connection
+  - `serve.rs`: the long-running helper
 - `mac/`: Swift and AppKit menu bar app. `mac/Sources/App.swift` ties it together.
-  - `PairWindow.swift`: showing and entering codes, and SSH pairing
+  - `PairWindow.swift`: showing and entering codes, with an address if it needs one
   - `Computers.swift`: the paired list, and whether each one answers
   - `Moves.swift`: progress, beside the menu bar icon and at the top of the menu
   - `Tiles.swift`: the drop zone, with a tile for each computer
@@ -34,8 +33,8 @@ for how people use it.
 ```sh
 mac/build.sh                     # builds the core and mac/build/Fwoop.app
 (cd core && cargo test --release)
-tests/run.py                     # LAN, SSH, security and speed; needs a built core
-tests/run.py lan                 # one part: pair, lan, ssh, many or speed
+tests/run.py                     # finding, addresses, transfers, security and speed; needs a built core
+tests/run.py lan                 # one part: pair, lan, address, many or speed
 tests/app.sh                     # the Mac app's code against the real core
 tests/app.sh some/folder         # also saves pictures of its windows
 (cd core && cargo check --target x86_64-pc-windows-gnu)   # keep Windows compiling
@@ -55,7 +54,12 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 - **The core has no clipboard, hotkey or window code.** The native app owns those. `fwoop serve --app` and the
   app swap JSON lines over stdin and stdout, so a Windows app can use the same core. Guard any
   system-specific code in the core with `cfg`, and keep it small.
-- **One conversation, any connection.** LAN and SSH both use `wire.rs`. Don't fork the logic per transport.
+- **One conversation, any connection.** Everything goes through `wire.rs`, however the other computer was reached.
+- **Local network first.** Then, after a short head start, the address someone gave and the place the other computer last
+  connected from. `Ping` says how to get back, so an address entered on one computer usually works for both.
+- **One port.** Everything arrives at 47801, including pairing by address: the helper passes a caller with a code to the
+  program that's showing one. So there's only ever one port to forward or allow.
+- **There's no SSH, on purpose.** It only worked in one direction and needed a login. Don't add it back.
 - **Send only what's missing.** The sender lists everything first. The receiver answers with SHA-256 hashes of what it has:
   part of an interrupted transfer, or files of the same size in a copy that's already there. The sender checks each hash
   against its own file and sends the rest. Nothing is reused without a matching hash. Files are never patched in place:
@@ -69,7 +73,7 @@ Run all of these after changing `core/`. Everything works with Apple's command l
   code running out, and closes itself only after a success. Each result also gets a notification.
 - **Never press ⌘V in the wrong place.** Only in the app the paste was asked from, and only within 5 seconds.
   Everything must still work without the Accessibility permission: it waits on the clipboard.
-- **Gray out only what can't work.** A blocked network doesn't matter to a computer that also has SSH. Shortcuts still
+- **Gray out only what can't work.** A blocked local network may not matter to a computer that has an address. Shortcuts still
   try, and then give the reason. Never lose what someone wrote because it didn't send.
 - **Menu words.** Short, and no computer names in actions: the checkmark or submenu says which one. End with … only when choosing the item isn't
   the last step: it needs more from the person, or always asks them to confirm. Only **Make Active** changes the active computer.
@@ -86,8 +90,12 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 
 ## Security rules
 - A computer is its public key. IP addresses and names are only hints and must never grant access.
-- Unpaired callers get no answer, not even an error.
-- Never put names, keys or content in network searches.
+- Unpaired callers get no answer, not even an error. While a code is showing, someone who might have it gets one step of
+  the handshake, and each wrong try counts.
+- Never put names, keys or content in network searches. That's why a computer's `.local` name is only shown and never
+  looked up. An address someone typed is their choice.
+- Only remember where a computer is after checking its key. For one that connected here, that means after its first
+  message, because the start of a handshake can be copied and sent again by someone else.
 - Treat every received path as hostile: go through `safe_parts`, never follow links, never overwrite.
   Replacing is off unless the receiving computer turned it on, and moves the old one to the Trash first. If that
   fails, both stay. Only whole transfers replace anything.
@@ -101,14 +109,13 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 - Use `snow` and the existing crates. Don't write new cryptography.
 
 ## Testing rules
-- Never use the real `~/.fwoop`, clipboard or SSH setup in tests. Set `FWOOP_HOME`, `FWOOP_PORT` and
-  `FWOOP_FIND_PORT`, use a private named pasteboard and a stand-in for the sounds, and use the temporary SSH
-  server in `tests/run.py`.
+- Never use the real `~/.fwoop` or clipboard in tests. Set `FWOOP_HOME`, `FWOOP_PORT` and
+  `FWOOP_FIND_PORT`, use a private named pasteboard and a stand-in for the sounds. Computers with different
+  `FWOOP_FIND_PORT`s can't find each other, which stands in for different networks.
 - Give `App` its own `Updates` when a test chooses Check for Updates. Tests never contact GitHub or open a browser.
 - `FWOOP_TRASH` is a folder to use in place of the Trash. Always set it when a test replaces files.
 - `FWOOP_CODE_SECONDS` makes pairing codes run out sooner, never later. `FWOOP_RETRY_SECONDS` does the same for
   reconnecting, and `FWOOP_KEEP_SECONDS` for keeping interrupted transfers.
-- `FWOOP_SSH` replaces the `ssh` command, like `GIT_SSH_COMMAND`.
 - A new way to fail needs a test that shows nothing is left behind.
 
 ## Gotchas
@@ -121,9 +128,6 @@ Run all of these after changing `core/`. Everything works with Apple's command l
   answers, but its connections fail with "no route to host".
 - The app can't see what other copies of the program do. After changing the paired list, call `serve::tell_app` with
   `PeersChanged`, or the icon and menu stay out of date.
-- An SSH login finds Fwoop through `~/.fwoop/fwoop`, a link the helper refreshes each time it starts. Don't make SSH depend
-  on the command line tool or on the app being in Applications.
-- When files arrive over SSH, the app there only hears once they're all in, so it can't show progress.
 - One computer can answer a search from several addresses. Try a pairing code once per computer, not per address.
 - The Accessibility permission belongs to one exact build. After a rebuild its switch still looks on but does nothing,
   so `AutoPaste.ask` clears Fwoop's own entry before asking again.
@@ -136,6 +140,7 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 ## Not done yet
 - Pairing and connecting have worked between two real Macs on one Wi-Fi network. Hotkeys, the drop zone and
   pasting into Finder are untested by hand.
+- Connecting by address has only been tested between copies on one Mac, not over Tailscale or a forwarded port.
 - No Windows app. The core compiles for Windows but has never run there.
 - No waiting for sleeping computers, and no picker for 3 or more.
 - No direct Mac-to-Mac Wi-Fi, for networks that keep devices apart.

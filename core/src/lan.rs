@@ -1,21 +1,26 @@
-//! Finding and reaching paired computers on the local network.
+//! Finding and reaching paired computers: on the local network, or at an address.
 //!
 //! To find a computer we shout a random number plus a tag only that computer can
 //! recognise. It answers with its port. Names and keys never go out in the open.
-use crate::config::{Home, Peer};
+use crate::config::{self, Home, Peer};
 use crate::secure::{self, Secure};
+use crate::wire::{self, Msg};
 use anyhow::{anyhow, bail, Result};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 83);
 const FIND_PORT: u16 = 47800;
 pub const PORT: u16 = 47801;
 const MAGIC: &[u8; 5] = b"FWOP1";
+/// How long the local network has to answer before other addresses are tried.
+const HEAD_START: Duration = Duration::from_millis(400);
 
 /// Tests use their own port so they never talk to a real Fwoop on this network.
 fn find_port() -> u16 {
@@ -219,24 +224,175 @@ pub fn listen(port: u16) -> Result<TcpListener> {
     Ok(TcpListener::bind((any, port)).or_else(|_| TcpListener::bind((any, 0)))?)
 }
 
-/// The address a computer last answered at on the local network, without the port if it's the usual one.
-pub fn shown_addr(peer: &Peer) -> Option<String> {
-    let a = peer.last_addr.as_ref()?;
-    Some(a.strip_suffix(&format!(":{PORT}")).unwrap_or(a).to_string())
+/// How a computer was reached.
+pub struct Route {
+    /// "LAN" if a search finds it, or "address".
+    pub via: &'static str,
+    pub at: String,
 }
 
-/// Tries the last known address, then searches.
-pub fn connect(home: &Home, peer: &Peer) -> Result<Secure> {
-    let id = home.identity()?;
-    if let Some(a) = peer.last_addr.as_ref().and_then(|a| a.parse().ok()) {
-        if let Ok(tcp) = TcpStream::connect_timeout(&a, Duration::from_millis(400)) {
-            if let Ok(c) = secure::dial(tcp, &id.private, &peer.key) {
-                return Ok(c);
-            }
+impl Route {
+    fn lan(a: &SocketAddr) -> Route {
+        Route { via: "LAN", at: short(&a.to_string()) }
+    }
+}
+
+/// An address without the port, if that's the usual one.
+pub fn short(a: &str) -> String {
+    a.strip_suffix(&format!(":{PORT}")).unwrap_or(a).to_string()
+}
+
+/// Checks a name or IP address someone typed. Forgives a user name in front, as SSH has.
+pub fn clean_address(typed: &str) -> Result<String> {
+    let s = typed.trim();
+    let s = s.rsplit_once('@').map_or(s, |(_, s)| s);
+    let (host, port) = s.split_once(':').unwrap_or((s, "47801")); // The same as PORT.
+    if port.contains(':') {
+        bail!("Fwoop can't use IPv6 addresses yet; enter a name or an address like 192.168.1.20");
+    }
+    let port = port.parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(|| anyhow!("\"{port}\" isn't a port number"))?;
+    let part = |p: &str| {
+        (1..=63).contains(&p.len()) && !p.starts_with('-') && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    };
+    let host = host.trim_end_matches('.');
+    // Without a letter it has to be a whole IP address, because systems read things like "1.2" in odd ways.
+    let ip = host.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    if host.len() > 253 || !host.split('.').all(part) || (ip && host.parse::<Ipv4Addr>().is_err()) {
+        bail!("\"{}\" isn't a name or IP address", typed.trim());
+    }
+    Ok(short(&format!("{host}:{port}")))
+}
+
+/// Connects to a name or IP address. Finding out that a name doesn't exist can take a few seconds.
+pub fn dial_address(address: &str) -> Result<TcpStream> {
+    let (host, port) = address.split_once(':').map_or((address, PORT), |(h, p)| (h, p.parse().unwrap_or(PORT)));
+    let all = (host, port).to_socket_addrs().map_err(|_| anyhow!("couldn't look up {host}; check the name, and that you're online"))?;
+    let all: Vec<_> = all.filter(|a| a.is_ipv4()).take(4).collect();
+    let mut last = anyhow!("{host} only has an IPv6 address, which Fwoop can't use yet");
+    for a in all {
+        use std::io::ErrorKind::*;
+        match TcpStream::connect_timeout(&a, Duration::from_secs(4)) {
+            Ok(tcp) => return Ok(tcp),
+            Err(e) => last = match e.kind() {
+                ConnectionRefused => anyhow!("{address} refused the connection; check that Fwoop is open there"),
+                TimedOut => anyhow!("{address} didn't answer; it may be asleep, or something is blocking port {port}"),
+                HostUnreachable | NetworkUnreachable => match search(b"", Duration::from_millis(1), |_, _| None) {
+                    Err(blocked) => blocked, // macOS says the same thing when it's the one in the way.
+                    Ok(_) => anyhow!("there's no way to {address} from this network"),
+                },
+                _ => anyhow!("couldn't connect to {address}: {e}"),
+            },
         }
     }
+    Err(last)
+}
+
+/// Goes straight to an address, and makes sure it's the right computer.
+pub fn connect_to(home: &Home, peer: &Peer, address: &str) -> Result<Secure> {
+    let tcp = dial_address(address)?;
+    secure::dial(tcp, &home.identity()?.private, &peer.key)
+        .map_err(|_| anyhow!("something answered at {address}, but it isn't {}, or it has forgotten this computer", peer.name))
+}
+
+type Found = (Secure, Route);
+
+/// Tries somewhere it has been before.
+fn revisit(home: &Home, peer: &Peer, a: &Option<String>, wait: Duration) -> Option<(Secure, SocketAddr)> {
+    let a: SocketAddr = a.as_ref()?.parse().ok()?;
+    let tcp = TcpStream::connect_timeout(&a, wait).ok()?;
+    Some((secure::dial(tcp, &home.identity().ok()?.private, &peer.key).ok()?, a))
+}
+
+fn search_for(home: &Home, peer: &Peer) -> Result<Found> {
     let a = find(peer, Duration::from_millis(1500))?.ok_or_else(|| anyhow!("not found on this network"))?;
-    let c = secure::dial(dial_found(&a)?, &id.private, &peer.key)?;
-    let _ = home.remember_addr(&peer.key, &a.to_string());
-    Ok(c)
+    let c = secure::dial(dial_found(&a)?, &home.identity()?.private, &peer.key)?;
+    let _ = home.update_peer(&peer.key, |p| p.last_addr = Some(a.to_string()));
+    Ok((c, Route::lan(&a)))
+}
+
+/// Tries where it last was, then searches. The local network gets a head start because it's the fastest. If it hasn't
+/// answered by then, the other places are tried too, all at once, and the first one that works is used.
+pub fn connect(home: &Home, peer: &Peer) -> Result<Found> {
+    if let Some((c, a)) = revisit(home, peer, &peer.last_addr, Duration::from_millis(400)) {
+        return Ok((c, Route::lan(&a)));
+    }
+    let seen = peer.seen.is_some() && peer.seen != peer.last_addr;
+    if peer.address.is_none() && !seen {
+        return search_for(home, peer);
+    }
+    let (tx, rx) = mpsc::channel();
+    let done = Arc::new(AtomicBool::new(false));
+    // Not waited for: one that's still trying when another has worked just ends by itself.
+    let start = |order: u8, f: fn(&Home, &Peer) -> Result<Found>| {
+        let (tx, done, home, peer) = (tx.clone(), done.clone(), home.clone(), peer.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(if order == 0 { Duration::ZERO } else { HEAD_START });
+            if !done.load(Ordering::Relaxed) {
+                let _ = tx.send((order, f(&home, &peer)));
+            }
+        });
+    };
+    start(0, search_for);
+    if peer.address.is_some() {
+        start(1, |home, peer| {
+            let at = peer.address.clone().unwrap_or_default();
+            Ok((connect_to(home, peer, &at)?, Route { via: "address", at }))
+        });
+    }
+    if seen {
+        start(2, |home, peer| {
+            let (c, a) = revisit(home, peer, &peer.seen, Duration::from_millis(1500)).ok_or_else(|| anyhow!("gone"))?;
+            Ok((c, Route { via: "address", at: short(&a.to_string()) }))
+        });
+    }
+    drop(tx);
+    let mut why = vec![];
+    for (order, r) in rx {
+        match r {
+            Ok(found) => {
+                done.store(true, Ordering::Relaxed);
+                return Ok(found);
+            }
+            Err(e) if order < 2 => why.push((order, format!("{e:#}"))),
+            Err(_) => {} // Nobody chose that one, so there's nothing to explain.
+        }
+    }
+    why.sort();
+    bail!("{}", why.into_iter().map(|(_, w)| w).collect::<Vec<_>>().join(", and "))
+}
+
+/// Asks a computer if it's there, which also tells each side how to get back to the other. Returns its version too.
+pub fn ping(home: &Home, peer: &Peer) -> Result<(Route, u32)> {
+    let (mut c, route) = connect(home, peer)?;
+    wire::send(&mut c, &Msg::Ping { host: config::host(), port: home.port() })?;
+    wire::flush(&mut c)?;
+    let Msg::Pong { v, host, .. } = wire::next(&mut c)? else { bail!("unexpected answer") };
+    if let Some(host) = host.as_deref().and_then(config::local_name) {
+        let _ = home.update_peer(&peer.key, |p| p.host = Some(host.clone()));
+    }
+    Ok((route, v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_are_checked() {
+        let good = [
+            (" mac.example.com ", "mac.example.com"),
+            ("me@mac.local", "mac.local"),
+            ("mac", "mac"),
+            ("mac.tail1234.ts.net.", "mac.tail1234.ts.net"),
+            ("192.168.1.20", "192.168.1.20"),
+            ("mac.example.com:47801", "mac.example.com"),
+            ("mac.example.com:5000", "mac.example.com:5000"),
+        ];
+        for (typed, want) in good {
+            assert_eq!(clean_address(typed).unwrap(), want);
+        }
+        for bad in ["", " ", "a b", "-oProxyCommand=x", "http://mac", "mac/x", "a..b", "1.2", "300.1.1.1", "::1", "[::1]:5", "mac:", "mac:0", "mac:99999", "mac:x"] {
+            assert!(clean_address(bad).is_err(), "{bad}");
+        }
+    }
 }

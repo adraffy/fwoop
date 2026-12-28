@@ -1,11 +1,11 @@
 //! Introducing two computers, once. After this they recognise each other's keys anywhere.
-use crate::config::{Home, Identity, Peer};
+use crate::config::{self, Home, Identity, Peer};
+use crate::secure::{self, Secure};
 use crate::wire::{self, Msg};
-use crate::{lan, secure, ssh};
+use crate::{lan, serve};
 use anyhow::{anyhow, bail, Result};
 use std::collections::HashSet;
 use sha2::Sha256;
-use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -69,6 +69,15 @@ pub fn show(home: &Home, tell: impl Fn(Showing)) -> Result<Peer> {
     let done = Arc::new(AtomicBool::new(false));
     let d = done.clone();
     std::thread::spawn(move || lan::answer_searches(lan::Answer::Pairing, port, || d.load(Ordering::Relaxed)));
+    // Someone who was given this computer's address arrives at the app's port, which passes them on to this one.
+    let mut app = serve::own_app(home).ok();
+    let mut nod = |m: &Msg| {
+        if let Some(a) = &mut app {
+            let _ = wire::send(a, m).and_then(|_| wire::flush(a));
+        }
+    };
+    nod(&Msg::Showing { port });
+    let mut nodded = Instant::now();
     tell(Showing::Code { code: &pretty(&code), seconds: lifetime().as_secs() });
 
     let start = Instant::now();
@@ -77,6 +86,10 @@ pub fn show(home: &Home, tell: impl Fn(Showing)) -> Result<Peer> {
         if start.elapsed() > lifetime() {
             break Err(anyhow!("nobody used the code within {} minutes, so it ran out", LIFETIME.as_secs() / 60));
         }
+        if nodded.elapsed() > Duration::from_secs(10) {
+            nod(&Msg::Working);
+            nodded = Instant::now();
+        }
         let Ok((tcp, _)) = listener.accept() else {
             std::thread::sleep(Duration::from_millis(50));
             continue;
@@ -84,10 +97,10 @@ pub fn show(home: &Home, tell: impl Fn(Showing)) -> Result<Peer> {
         tcp.set_nonblocking(false)?;
         match secure::pair_accept(tcp, &id.private, &psk) {
             Ok((mut c, key)) => {
-                let Msg::Pair { name, secret, .. } = wire::recv(&mut c)? else { bail!("unexpected answer") };
-                let peer = Peer { name, key, secret, last_addr: None, ssh: None, ssh_command: None };
-                let peer = home.save_peer(peer)?;
-                wire::send(&mut c, &Msg::Paired { name: home.name()?, key: id.public.clone() })?;
+                let Msg::Pair { name, secret, host, .. } = wire::recv(&mut c)? else { bail!("unexpected answer") };
+                let host = host.as_deref().and_then(config::local_name);
+                let peer = home.save_peer(Peer { name, key, secret, host, ..Default::default() })?;
+                wire::send(&mut c, &Msg::Paired { name: home.name()?, key: id.public.clone(), host: config::host() })?;
                 std::io::Write::flush(&mut c)?;
                 break Ok(peer);
             }
@@ -104,10 +117,36 @@ pub fn show(home: &Home, tell: impl Fn(Showing)) -> Result<Peer> {
     out
 }
 
-/// Uses a code shown on the other computer.
-pub fn enter(home: &Home, code: &str) -> Result<Peer> {
+const WRONG: &str = "that code didn't work; check it, or get a new one";
+
+/// Uses a code shown on a computer at an address, for when a search doesn't reach it.
+fn enter_at(home: &Home, id: &Identity, psk: &[u8; 32], address: &str) -> Result<Peer> {
+    let address = lan::clean_address(address)?;
+    let start = Instant::now();
+    loop {
+        let why = match lan::dial_address(&address) {
+            Err(e) => e,
+            Ok(tcp) => match secure::pair_dial(tcp, &id.private, psk) {
+                Ok((_, key)) if key == id.public => bail!("{address} is this computer"),
+                Ok((c, key)) => return introduce(home, id, c, key, Some(&address)).map_err(|_| anyhow!(WRONG)),
+                Err(_) => anyhow!("{address} isn't showing a code; keep the code open there, and check that it has this version of Fwoop"),
+            },
+        };
+        // The other code may not be up yet.
+        if start.elapsed() > LOOK_FOR {
+            return Err(why);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Uses a code shown on the other computer, which is on this network unless there's an address.
+pub fn enter(home: &Home, code: &str, address: Option<&str>) -> Result<Peer> {
     let psk = stretch(&clean(code)?);
     let id = home.identity()?;
+    if let Some(a) = address {
+        return enter_at(home, &id, &psk, a);
+    }
     // This computer may be showing a code of its own, which isn't the one we want.
     let own: Option<u16> = std::fs::read_to_string(home.dir.join("pairing-port")).ok().and_then(|p| p.trim().parse().ok());
     let start = Instant::now();
@@ -130,13 +169,13 @@ pub fn enter(home: &Home, code: &str) -> Result<Peer> {
             // Each try counts against the code. A computer on both Wi-Fi and Ethernet answers from two
             // addresses, but its port is the same random number on both, so try each port once.
             tried.insert(addr.port());
-            match introduce(home, &id, tcp, &psk) {
+            match secure::pair_dial(tcp, &id.private, &psk).and_then(|(c, key)| introduce(home, &id, c, key, None)) {
                 Ok(peer) => return Ok(peer),
                 Err(_) => wrong = true,
             }
         }
         if wrong {
-            bail!("that code didn't work; check it, or get a new one");
+            bail!(WRONG);
         }
         if late {
             if let Some(e) = unreachable {
@@ -151,37 +190,14 @@ pub fn enter(home: &Home, code: &str) -> Result<Peer> {
     }
 }
 
-fn introduce(home: &Home, id: &Identity, tcp: TcpStream, psk: &[u8; 32]) -> Result<Peer> {
+/// Swaps names and keys, once both sides have shown they know the code.
+fn introduce(home: &Home, id: &Identity, mut c: Secure, key: String, address: Option<&str>) -> Result<Peer> {
     let secret = hex::encode(lan::random::<32>()?);
-    let (mut c, key) = secure::pair_dial(tcp, &id.private, psk)?;
-    wire::send(&mut c, &Msg::Pair { name: home.name()?, key: id.public.clone(), secret: secret.clone() })?;
-    std::io::Write::flush(&mut c)?;
-    match wire::recv(&mut c)? {
-        Msg::Paired { name, .. } => home.save_peer(Peer { name, key, secret, last_addr: None, ssh: None, ssh_command: None }),
-        _ => bail!("unexpected answer"),
-    }
-}
-
-/// Pairs through an SSH login. No code needed: SSH already proves who both sides are.
-pub fn over_ssh(home: &Home, host: &str, command: Option<&str>, ask: bool) -> Result<Peer> {
-    let id = home.identity()?;
-    let secret = hex::encode(lan::random::<32>()?);
-    let mut c = ssh::connect(host, command, ask)?;
-    wire::send(&mut c, &Msg::Pair { name: home.name()?, key: id.public.clone(), secret: secret.clone() })?;
-    std::io::Write::flush(&mut c)?;
-    match wire::recv(&mut c)? {
-        Msg::Paired { key, .. } if key == id.public => bail!("that's this computer"),
-        Msg::Paired { name, key } => home.save_peer(Peer {
-            name,
-            key,
-            secret,
-            last_addr: None,
-            ssh: Some(host.to_string()),
-            ssh_command: command.map(str::to_string),
-        }),
-        Msg::Error { msg } => bail!("{msg}"),
-        _ => bail!("unexpected answer"),
-    }
+    wire::send(&mut c, &Msg::Pair { name: home.name()?, key: id.public.clone(), secret: secret.clone(), host: config::host() })?;
+    wire::flush(&mut c)?;
+    let Msg::Paired { name, host, .. } = wire::recv(&mut c)? else { bail!("unexpected answer") };
+    let (host, address) = (host.as_deref().and_then(config::local_name), address.map(str::to_string));
+    home.save_peer(Peer { name, key, secret, host, address, ..Default::default() })
 }
 
 #[cfg(test)]

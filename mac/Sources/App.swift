@@ -101,7 +101,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             moves.end(move)
             if let why = e["problem"] as? String { toast.show("Didn't arrive", "From \(from): \(why)", symbol: "exclamationmark.triangle") }
         case "peers":
-            // Paired or forgotten outside this app: with the fwoop command, or by another computer through SSH.
+            // Paired or forgotten outside this app: with the fwoop command. Or there may be a new way to reach one.
             let added = e["added"] as? String
             if let added, pairing.window?.isVisible != true { welcome(added) } // The window has already said so.
             listChanged(added: added != nil)
@@ -129,7 +129,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     }
     private func listChanged(added: Bool) {
         // Ask about Downloads now, while you're here, not when the first file arrives.
-        computers.refresh { [weak self] in if added { self?.refreshInbox() } }
+        if added { refreshInbox() }
+        computers.check(changed: true)
     }
 
     static func title(_ first: URL, of count: Int) -> String {
@@ -345,6 +346,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
                     sub.addItem(.separator())
                     add("Make Active", #selector(makeActive(_:)), value: p, to: sub)
                 }
+                add(c.address == nil ? "Add Address…" : "Change Address…", #selector(editAddress(_:)), value: p, to: sub)
                 add("Forget…", #selector(forget(_:)), value: p, to: sub)
                 showRoutes(c, in: sub)
                 i.submenu = sub
@@ -447,6 +449,31 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         let a = alert("Forget \(name)?", "It won't be able to reach this Mac until you pair again. Forget this Mac there too.", "Forget")
         guard a.runModal() == .alertFirstButtonReturn else { return }
         core.run(["forget", name]) { [weak self] _ in self?.computers.refresh() }
+    }
+    /// Asks for an address. Empty means there isn't one, and nil that you cancelled. Tests replace it.
+    lazy var askAddress: (_ name: String, _ now: String) -> String? = { [weak self] name, now in
+        guard let a = self?.alert("Address for \(name)", "On the same network, Fwoop finds it by itself. To reach it from anywhere else, enter its name or IP address, such as its Tailscale name. It uses port 47801. Add another, like name:5000, only if you've set one up.", "Save") else { return nil }
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = now
+        field.placeholderString = "mac.example.com"
+        a.accessoryView = field
+        a.window.initialFirstResponder = field
+        return a.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
+    }
+    @objc private func editAddress(_ i: NSMenuItem) {
+        guard let name = i.representedObject as? String, let now = computers.all.first(where: { $0.name == name }),
+              let typed = askAddress(name, now.address ?? "")?.trimmingCharacters(in: .whitespacesAndNewlines), typed != now.address ?? "" else { return }
+        core.run(["address", "--", name, typed.isEmpty ? "off" : typed]) { [weak self] r in
+            self?.computers.check(changed: true)
+            switch r {
+            case .failure(let e): self?.toast.show("Address not saved", e.localizedDescription, symbol: "exclamationmark.triangle", seconds: 10)
+            case .success(let j):
+                guard let at = j["address"] as? String else { self?.toast.show("Address removed", "Fwoop only looks for \(name) on this network now.", symbol: "network"); return }
+                if let why = j["why"] as? String {
+                    self?.toast.show("Saved, but it doesn't work right now", why.prefix(1).uppercased() + why.dropFirst() + ".", symbol: "exclamationmark.triangle", seconds: 12)
+                } else { self?.toast.show("\(name) answers at \(at)", "Fwoop uses this when it isn't on the same network.", symbol: "network") }
+            }
+        }
     }
     /// The first read makes macOS list Fwoop in its settings, where "always allow" can be chosen.
     @objc private func allowClipboard() {

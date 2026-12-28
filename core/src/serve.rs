@@ -1,6 +1,6 @@
 //! The part that stays running. With `--app` it speaks JSON lines to the native app,
 //! which owns everything tied to one system: the clipboard, hotkeys and windows.
-use crate::config::{Home, Peer};
+use crate::config::Home;
 use crate::receive::{receive, Received, Target};
 use crate::wire::{self, Conn, Lost, Msg, Payload, Progress, VERSION};
 use crate::{lan, secure};
@@ -35,6 +35,8 @@ pub struct App {
     arriving: Mutex<HashMap<String, (u64, u64)>>,
     /// What each computer was in the middle of pasting, so it can carry on without asking for the clipboard again.
     pasting: Mutex<HashMap<(String, String), (Instant, Vec<PathBuf>)>>,
+    /// Where to pass on someone with a pairing code, while one is showing.
+    code: Mutex<Option<u16>>,
     next: AtomicU64,
 }
 
@@ -168,10 +170,13 @@ pub fn run(home: Home, attached: bool) -> Result<()> {
     let listener = lan::listen(port)?;
     let port = listener.local_addr()?.port();
     std::fs::write(home.dir.join("port"), port.to_string())?;
-    let app = Arc::new(App { attached, waiting: Default::default(), arriving: Default::default(), pasting: Default::default(), next: AtomicU64::new(1) });
+    let app = Arc::new(App { attached, waiting: Default::default(), arriving: Default::default(), pasting: Default::default(), code: Default::default(), next: AtomicU64::new(1) });
 
-    #[cfg(unix)]
-    let _ = home.leave_link();
+    // Versions up to 0.1.2 left a link here for SSH logins.
+    let link = home.dir.join("fwoop");
+    if link.is_symlink() {
+        let _ = std::fs::remove_file(link);
+    }
     // Clears out what's left of transfers nobody carried on with, now and a few times a day.
     let h = home.clone();
     std::thread::spawn(move || loop {
@@ -214,18 +219,59 @@ pub fn run(home: Home, attached: bool) -> Result<()> {
     Ok(())
 }
 
+/// Joins a caller who has a code to the program that's showing one, which does the checking and counts wrong tries.
+/// That way everything arrives at one port, so pairing works wherever the rest does.
+fn pass_on(from: TcpStream, port: u16) -> Result<()> {
+    let to = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_millis(500))?;
+    for t in [&from, &to] {
+        t.set_read_timeout(Some(Duration::from_secs(10)))?;
+        t.set_write_timeout(Some(Duration::from_secs(10)))?;
+    }
+    let carry = |mut a: TcpStream, mut b: TcpStream| {
+        let _ = std::io::copy(&mut a, &mut b);
+        let _ = b.shutdown(std::net::Shutdown::Write);
+    };
+    let (a, b) = (from.try_clone()?, to.try_clone()?);
+    let other = std::thread::spawn(move || carry(a, b));
+    carry(to, from);
+    let _ = other.join();
+    Ok(())
+}
+
 fn serve_one(tcp: TcpStream, home: &Home, app: &Arc<App>, id: &crate::config::Identity) -> Result<()> {
+    if secure::has_code(&tcp)? {
+        let port = *app.code.lock().unwrap();
+        let Some(port) = port else {
+            // No code is showing, so there's no answer. Reading it first ends the call just as for any stranger.
+            let _ = std::io::copy(&mut std::io::Read::take(&tcp, 50), &mut std::io::sink());
+            return Ok(());
+        };
+        return pass_on(tcp, port);
+    }
+    let ip = tcp.peer_addr()?.ip();
     let peers = home.peers()?;
     let known = |k: &str| k == id.public || peers.iter().any(|p| p.key == k);
     let (mut c, key) = secure::accept(tcp, &id.private, known)?;
     let me = key == id.public;
-    let from = peers.iter().find(|p| p.key == key).map_or("SSH".to_string(), |p| p.name.clone());
+    let from = peers.iter().find(|p| p.key == key).map_or(String::new(), |p| p.name.clone());
     let first = wire::recv(&mut c)?;
-    if let Msg::Landed { from, paths, already, replaced } = &first {
+    if let Msg::Showing { port } = first {
         if me {
-            app.say(json!({"event": "received", "from": from, "paths": paths, "already": already, "replaced": replaced}));
+            *app.code.lock().unwrap() = Some(port);
+            while wire::recv::<Msg>(&mut c).is_ok() {} // Until the code is used, runs out or is closed.
+            app.code.lock().unwrap().take_if(|p| *p == port);
         }
         return Ok(());
+    }
+    if let (Msg::Ping { host, port: Some(port) }, false) = (&first, me) {
+        let (at, host) = (std::net::SocketAddr::new(ip, *port).to_string(), host.as_deref().and_then(crate::config::local_name));
+        let new = home.update_peer(&key, |p| {
+            p.seen = Some(at.clone());
+            p.host = host.clone().or(p.host.take());
+        })?;
+        if new && peers.iter().any(|p| p.key == key && p.seen.is_none()) {
+            app.say(json!({"event": "peers", "added": null})); // Now there may be a way back.
+        }
     }
     if let Msg::PeersChanged { added } = &first {
         if me {
@@ -239,7 +285,7 @@ fn serve_one(tcp: TcpStream, home: &Home, app: &Arc<App>, id: &crate::config::Id
 fn answer(c: &mut (impl Conn + ?Sized), first: Msg, home: &Home, (from, key): (&str, &str), me: &str, app: &Arc<App>) -> Result<()> {
     let result = (|| -> Result<()> {
         match first {
-            Msg::Ping => wire::send(c, &Msg::Pong { name: home.name()?, v: VERSION }),
+            Msg::Ping { .. } => wire::send(c, &Msg::Pong { name: home.name()?, v: VERSION, host: crate::config::host() }),
             Msg::Push { .. } => {
                 let mut arrival = Arrival { app, from, transfer: String::new(), now: None, last: Instant::now() };
                 let to = Target { home, dest: &home.inbox()?, replace: home.settings()?.replace, expect: None };
@@ -303,9 +349,9 @@ fn names(paths: &[PathBuf]) -> Vec<String> {
 }
 
 /// Reaches the copy of Fwoop already running on this computer, as this same user.
-fn own_app(home: &Home) -> Result<secure::Secure> {
+pub fn own_app(home: &Home) -> Result<secure::Secure> {
     let id = home.identity()?;
-    let port: u16 = std::fs::read_to_string(home.dir.join("port"))?.trim().parse()?;
+    let port = home.port().ok_or_else(|| anyhow!("Fwoop isn't running"))?;
     let a = (Ipv4Addr::LOCALHOST, port).into();
     secure::dial(TcpStream::connect_timeout(&a, Duration::from_millis(500))?, &id.private, &id.public)
 }
@@ -314,120 +360,5 @@ fn own_app(home: &Home) -> Result<secure::Secure> {
 pub fn tell_app(home: &Home, m: &Msg) {
     if let Ok(mut app) = own_app(home) {
         let _ = wire::send(&mut app, m).and_then(|_| wire::flush(&mut app));
-    }
-}
-
-struct Pipe;
-impl std::io::Read for Pipe {
-    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
-        std::io::stdin().lock().read(b)
-    }
-}
-impl Write for Pipe {
-    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        std::io::stdout().lock().write(b)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        std::io::stdout().lock().flush()
-    }
-}
-
-/// The far end of an SSH connection. Handles one request, then exits.
-pub fn stdio(home: Home) -> Result<()> {
-    let mut c = std::io::BufWriter::new(Pipe);
-    c.write_all(crate::ssh::HELLO)?;
-    c.flush()?;
-    let mut c = Both(std::io::BufReader::with_capacity(256 << 10, Pipe), c);
-    let result = (|| -> Result<()> {
-        match wire::recv(&mut c)? {
-            Msg::Ping => wire::send(&mut c, &Msg::Pong { name: home.name()?, v: VERSION }),
-            Msg::Pair { name, key, secret } => {
-                let me = home.identity()?.public;
-                let mut added = None;
-                if key != me {
-                    let new = Peer { name, key, secret, last_addr: None, ssh: None, ssh_command: None };
-                    added = Some(home.save_peer(new)?.name);
-                }
-                wire::send(&mut c, &Msg::Paired { name: home.name()?, key: me })?;
-                wire::flush(&mut c)?;
-                if added.is_some() {
-                    tell_app(&home, &Msg::PeersChanged { added });
-                }
-                Ok(())
-            }
-            Msg::Push { .. } => {
-                let to = Target { home: &home, dest: &home.inbox()?, replace: home.settings()?.replace, expect: None };
-                let got = receive(&mut c, &to, &mut |_| {})?;
-                if let Some(t) = got.text {
-                    let no_app = |_| anyhow!("the Fwoop app isn't running there, so its clipboard can't be set");
-                    let mut app = own_app(&home).map_err(no_app)?;
-                    wire::send(&mut app, &Msg::Push { v: VERSION })?;
-                    wire::send_payload(&mut app, &Payload::Text(t), VERSION, "", &mut |_| {})?;
-                    if let Msg::Error { msg } = wire::recv(&mut app)? {
-                        bail!("{msg}");
-                    }
-                }
-                if !got.paths.is_empty() {
-                    let (paths, already, replaced) = (got.paths.clone(), got.already, got.replaced);
-                    tell_app(&home, &Msg::Landed { from: "SSH".into(), paths, already, replaced });
-                }
-                wire::send(&mut c, &Msg::Done { names: names(&got.paths), already: got.already })
-            }
-            Msg::Pull { v, again } => {
-                // Only the app can see the clipboard, so pass its answer straight through.
-                let no_app = |_| anyhow!("the Fwoop app isn't running there, so its clipboard can't be read");
-                let mut app = own_app(&home).map_err(no_app)?;
-                wire::send(&mut app, &Msg::Pull { v, again })?;
-                app.flush()?;
-                pass_list(&mut app, &mut c)?;
-                match std::io::copy(&mut app, &mut c) {
-                    // The app closes its side when it has finished.
-                    Err(e) if e.kind() != std::io::ErrorKind::UnexpectedEof => wire::net(Err(e), wire::DROPPED),
-                    _ => Ok(()),
-                }
-            }
-            _ => bail!("unexpected request"),
-        }
-    })();
-    refuse(&mut c, &result);
-    c.flush()?;
-    Ok(())
-}
-
-/// Carries the start of a paste between the app and the other computer: the list one way, and what's there already
-/// the other. A text, or an older copy, has no list. After this, everything goes one way.
-fn pass_list(app: &mut secure::Secure, c: &mut (impl Conn + ?Sized)) -> Result<()> {
-    loop {
-        let m = wire::recv(app)?;
-        wire::send(c, &m)?;
-        match m {
-            Msg::List { more: true, .. } | Msg::Working => {}
-            Msg::List { .. } => break,
-            _ => return Ok(()),
-        }
-    }
-    wire::flush(c)?;
-    loop {
-        let m = wire::recv(c)?;
-        wire::send(app, &m)?;
-        wire::flush(app)?;
-        if !matches!(m, Msg::Have { more: true, .. } | Msg::Working) {
-            return Ok(());
-        }
-    }
-}
-
-struct Both<R, W>(R, W);
-impl<R: std::io::Read, W> std::io::Read for Both<R, W> {
-    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
-        self.0.read(b)
-    }
-}
-impl<R, W: Write> Write for Both<R, W> {
-    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        self.1.write(b)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.1.flush()
     }
 }

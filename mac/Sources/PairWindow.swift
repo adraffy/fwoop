@@ -20,13 +20,15 @@ final class PairWindow: NSObject, NSWindowDelegate {
     private let prompt = NSTextField(labelWithString: "")
     private let pairButton = NSButton(title: "Pair", target: nil, action: nil)
     private let spinner = NSProgressIndicator()
-    private let sshButton = NSButton(title: "", target: nil, action: nil)
+    let address = NSTextField()
+    let awayButton = NSButton(title: "", target: nil, action: nil)
     private var form: NSStackView!, success: NSStackView!
 
     private var showing: Process?, entering: Process?
     private var runsOut: Date?, timer: Timer?
     private var note = ""
-    private var ssh = false { didSet { describeEntry() } }
+    /// The other computer is on another network, so it needs an address.
+    private var away = false { didSet { describeEntry() } }
     private(set) var paired = false
 
     init(core: Core) {
@@ -49,8 +51,9 @@ final class PairWindow: NSObject, NSWindowDelegate {
     func begin() {
         stop()
         paired = false
-        ssh = false
+        away = false
         field.stringValue = ""
+        address.stringValue = ""
         form.isHidden = false
         success.isHidden = true
         say("", in: progress)
@@ -131,15 +134,17 @@ final class PairWindow: NSObject, NSWindowDelegate {
 
     @objc func pair() {
         let typed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let place = away ? address.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         guard entering == nil, !typed.isEmpty else { return }
+        if away, place.isEmpty { window.makeFirstResponder(address); return }
         let plain = { (s: String) in s.uppercased().filter { $0.isLetter || $0.isNumber } }
-        if !ssh, plain(typed) == plain(code.stringValue) {
+        if plain(typed) == plain(code.stringValue) {
             return say("That's this computer's own code. Enter the one showing on the other computer.", in: progress, bad: true)
         }
         busy(true)
-        say(ssh ? "Connecting to \(typed) through SSH…" : "Looking for the other computer…", in: progress)
+        say(away ? "Connecting to \(place)…" : "Looking for the other computer…", in: progress)
         var mine: Process?
-        mine = core.run(ssh ? ["pair", "--ssh", typed] : ["pair", "--", typed]) { [weak self] r in
+        mine = core.run(["pair"] + (away ? ["--at", place] : []) + ["--", typed]) { [weak self] r in
             guard let self, self.entering === mine else { return }
             self.entering = nil
             self.busy(false)
@@ -157,22 +162,21 @@ final class PairWindow: NSObject, NSWindowDelegate {
     private func busy(_ on: Bool) {
         field.isEnabled = !on
         pairButton.isEnabled = !on
-        sshButton.isEnabled = !on
+        address.isEnabled = !on
+        awayButton.isEnabled = !on
         if on { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
     }
 
-    @objc private func switchToSSH() {
-        ssh.toggle()
-        field.stringValue = ""
+    @objc private func toggleAway() {
+        away.toggle()
         say("", in: progress)
-        window.makeFirstResponder(field)
+        window.makeFirstResponder(away && !field.stringValue.isEmpty ? address : field)
     }
 
     private func describeEntry() {
-        prompt.stringValue = ssh ? "Or pair through SSH" : "Or enter the code it's showing"
-        field.placeholderString = ssh ? "user@host" : "7K2QF-M9XRD"
-        sshButton.title = ssh ? "Enter a code instead" : "Pair through SSH instead"
-        sshButton.toolTip = "For a computer you can already log in to with an SSH key. Fwoop must have been opened there."
+        address.isHidden = !away
+        awayButton.title = away ? "It's on this network" : "It's on another network"
+        awayButton.toolTip = away ? nil : "Then Fwoop can't find it by itself, so enter its name or IP address too."
     }
 
     // MARK: Results
@@ -221,7 +225,7 @@ final class PairWindow: NSObject, NSWindowDelegate {
         code.isSelectable = true
         codeButton.target = self
         codeButton.action = #selector(codeButtonPressed)
-        let help = text(NSTextField(wrappingLabelWithString: "On the other computer, open Fwoop, choose Pair, and enter this code. Keep both on the same network."), size: 11)
+        let help = text(NSTextField(wrappingLabelWithString: "On the other computer, open Fwoop, choose Pair, and enter this code. On another network, it needs this Mac's address too."), size: 11)
         help.textColor = .secondaryLabelColor
 
         field.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
@@ -234,12 +238,18 @@ final class PairWindow: NSObject, NSWindowDelegate {
         spinner.style = .spinning
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
-        sshButton.isBordered = false
-        sshButton.contentTintColor = .linkColor
-        sshButton.font = .systemFont(ofSize: 11)
-        sshButton.target = self
-        sshButton.action = #selector(switchToSSH)
-        describeEntry()
+        prompt.stringValue = "Or enter the code it's showing"
+        field.placeholderString = "7K2QF-M9XRD"
+        address.font = .systemFont(ofSize: 13)
+        address.placeholderString = "Its name or IP address, like mac.example.com"
+        address.target = self
+        address.action = #selector(pair)
+        (address.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false
+        awayButton.isBordered = false
+        awayButton.contentTintColor = .linkColor
+        awayButton.font = .systemFont(ofSize: 11)
+        awayButton.target = self
+        awayButton.action = #selector(toggleAway)
 
         let line = NSBox()
         line.boxType = .separator
@@ -248,7 +258,7 @@ final class PairWindow: NSObject, NSWindowDelegate {
         form = NSStackView(views: [
             text(NSTextField(labelWithString: "Enter this code on the other computer"), size: 13, weight: .semibold),
             codeRow, text(waiting, size: 11, lines: 2), help, line,
-            text(prompt, size: 13, weight: .semibold), entryRow, text(progress, size: 11, lines: 4), sshButton,
+            text(prompt, size: 13, weight: .semibold), entryRow, address, text(progress, size: 11, lines: 4), awayButton,
         ])
         form.orientation = .vertical
         form.alignment = .leading
@@ -274,7 +284,7 @@ final class PairWindow: NSObject, NSWindowDelegate {
             v.translatesAutoresizingMaskIntoConstraints = false
             all.addSubview(v)
         }
-        for v in [codeRow, entryRow, line] { v.widthAnchor.constraint(equalToConstant: width).isActive = true }
+        for v in [codeRow, entryRow, address, line] { v.widthAnchor.constraint(equalToConstant: width).isActive = true }
         NSLayoutConstraint.activate([
             form.topAnchor.constraint(equalTo: all.topAnchor, constant: 18),
             form.bottomAnchor.constraint(lessThanOrEqualTo: all.bottomAnchor, constant: -16),
@@ -285,7 +295,9 @@ final class PairWindow: NSObject, NSWindowDelegate {
             success.centerXAnchor.constraint(equalTo: all.centerXAnchor),
             success.widthAnchor.constraint(lessThanOrEqualToConstant: width),
         ])
-        all.heightAnchor.constraint(equalToConstant: all.fittingSize.height).isActive = true // The same size in every state.
+        away = true // The tallest it gets, so it can be the same size in every state.
+        all.heightAnchor.constraint(equalToConstant: all.fittingSize.height).isActive = true
+        away = false
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width + 40, height: 360), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Pair a Computer"
         window.isReleasedWhenClosed = false
