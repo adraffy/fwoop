@@ -1,6 +1,6 @@
 [package]
 name = "fwoop"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Send files, folders and text straight to your other computers"
 license = "MIT"
