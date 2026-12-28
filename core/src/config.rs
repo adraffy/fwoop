@@ -20,6 +20,9 @@ pub struct Identity {
 pub struct Settings {
     pub name: Option<String>,
     pub inbox: Option<PathBuf>,
+    /// Whether something new takes the place of an older one with the same name, which goes to the Trash.
+    #[serde(default)]
+    pub replace: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]

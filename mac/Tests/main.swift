@@ -18,7 +18,7 @@ func wait(_ seconds: Double = 8, _ done: () -> Bool) {
 }
 let find = String(Int.random(in: 20000...40000))
 func computer(_ n: String, more: [String: String] = [:]) -> Core {
-    Core(helper: helper, environment: more.merging(["FWOOP_HOME": root.appendingPathComponent(n).path, "FWOOP_PORT": String(Int.random(in: 41000...60000)), "FWOOP_FIND_PORT": find]) { $1 })
+    Core(helper: helper, environment: more.merging(["FWOOP_HOME": root.appendingPathComponent(n).path, "FWOOP_PORT": String(Int.random(in: 41000...60000)), "FWOOP_FIND_PORT": find, "FWOOP_TRASH": root.appendingPathComponent("trash").path]) { $1 })
 }
 func run(_ c: Core, _ a: [String], _ input: String? = nil) -> (JSON, String) {
     var out: Result<JSON, Error>?
@@ -235,11 +235,23 @@ moves.end(down); step(up, 1200, 1000); step(up, .max, .max); moves.end(up)
 check("the percentage beside the icon covers everything moving", labels == ["", "", " \u{2007}5%", " 37%", " \u{2007}5%", " 100%", " 100%", ""], "\(labels)")
 let unsure = Moves(); unsure.update(unsure.start("x"), report(0, 12_000_000, 0))
 check("an older copy that doesn't say the total still shows how much", unsure.label == " 12 MB" && Moves.amount(900_000_000, of: 3_400_000_000) == "900 MB of 3.4 GB", unsure.label)
+let zone = menu.items.first { $0.title == "Drop Zone" }!.submenu!.items
+check("each side of the drop zone has its own picture, and one is checked", zone.map(\.title) == ["Left", "Right", "Top", "Bottom"] && Set(zone.compactMap { $0.image?.tiffRepresentation }).count == 4 && zone.filter { $0.state == .on }.count == 1, "\(zone.map(\.title))")
 let needy = ["Allow Local Network…", "Enable One-Step Paste…", "Allow Pasting From Here…"], marked = menu.items.filter { $0.image != nil && $0.title != "Quit" }.map(\.title) // macOS gives Quit its own icon.
 check("a raised hand marks what needs a macOS permission, and nothing else", marked == menu.items.map(\.title).filter(needy.contains) && marked.first == needy[0], "\(marked)")
 let make = menu.items.compactMap(\.submenu).flatMap(\.items).first { $0.title == "Make Active" }!
 NSApp.sendAction(make.action!, to: make.target, from: make)
 check("making it active moves the checkmark and the actions", built().contains("-Paste") && built().contains("✓Windows PC   Blocked by macOS") && under("MacBook").first == "Paste", "\(built())")
+let keeper = computer("e"), choosing = App(core: keeper, settings: UserDefaults(suiteName: suite)!), other = NSMenu(); choosing.menuNeedsUpdate(other)
+let swap = other.items.first { $0.title == "Replace Existing Files" }!, wasOff = swap.state == .off && run(keeper, ["replace"]).0["on"] as? Bool == false
+NSApp.sendAction(swap.action!, to: swap.target, from: swap); wait { swap.state == .on }
+let nowOn = swap.state == .on && run(keeper, ["replace"]).0["on"] as? Bool == true
+NSApp.sendAction(swap.action!, to: swap.target, from: swap); wait { swap.state == .off }
+check("replacing is off until you choose it, and can be switched back", wasOff && nowOn && swap.state == .off && run(keeper, ["replace"]).0["on"] as? Bool == false)
+let abouts = [(0, 0), (1, 0), (2, 0), (0, 1), (0, 2)].map { App.about(fromCore(["already": $0, "replaced": $1]), count: 2) ?? "-" }
+check("arrivals say if you had them, or where the old ones went", abouts == ["-", "You already had 1 of these.", "You already have these, so there are no second copies.", "The old one is in the Trash.", "2 old ones are in the Trash."] && App.about([:], count: 1) == nil, "\(abouts)")
+let sents = [(["a"], 0, 0), (["a"], 1, 0), (["a", "b"], 1, 0), (["a", "b"], 1, 2), (["a"], 0, 1), ([], 0, 0)].map { n, had, links in App.sent(fromCore(["names": n, "already": had, "skipped": Array(repeating: "x", count: links)]), to: "MacBook") }.map { "\($0.title): \($0.detail)" }
+check("and so does the computer that sent them", sents == ["Sent to MacBook: a", "MacBook already has it: a", "Sent to MacBook: 2 items. 1 already there.", "Sent to MacBook: 2 items. 1 already there. Skipped 2 links.", "Sent to MacBook: a. Skipped 1 link.", "Sent to MacBook: Text"], "\(sents)")
 whole.menuDidClose(menu); UserDefaults.standard.removePersistentDomain(forName: suite)
 
 // The menu bar icon
@@ -272,6 +284,9 @@ save(Tiles.stack(["Mac mini", "Neo's Windows PC in the office"]) { _, _ in }, "t
 let lines = NSStackView(views: (list.all.map(list.title) + apart.all.map(apart.title)).map { NSTextField(labelWithAttributedString: $0) })
 lines.orientation = .vertical; lines.alignment = .leading; lines.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10); lines.frame = NSRect(origin: .zero, size: lines.fittingSize)
 save(lines, "menu-computers", dark: false)
+let sides = NSStackView(views: zone.map { let r = NSStackView(views: [NSImageView(image: $0.image!), NSTextField(labelWithString: $0.title)]); r.orientation = .horizontal; return r })
+sides.orientation = .vertical; sides.alignment = .leading; sides.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10); sides.frame = NSRect(origin: .zero, size: sides.fittingSize)
+save(sides, "menu-drop-zone", dark: false)
 save(ToastView(title: "Quarterly report final version 3.pdf", detail: "From MacBook. Drag it out, or click to see it.", files: [URL(fileURLWithPath: image)], symbol: ""), "toast", dark: false)
 save(ToastView(title: "Didn't send", detail: "can't reach MacBook: not found on this network", files: [], symbol: "exclamationmark.triangle"), "toast-error", dark: true)
 let writing = PastePane(); writing.names = { ["MacBook"] }; writing.refresh(selected: nil); writing.panel.alphaValue = 0
@@ -283,7 +298,9 @@ check("a note that didn't send comes back", emptied && writing.draft == "a long 
 writing.fill("another"); if let sent { writing.giveBack(sent, for: "MacBook") }
 check("without losing what you've written since", writing.draft == "a long note\n\nanother"); writing.panel.close()
 let pane = PastePane(); pane.names = { ["Mac mini", "Windows PC"] }; pane.refresh(selected: "Windows PC")
-pane.fill("Groceries\nmilk\neggs"); let v = pane.panel.contentView!; pane.panel.contentView = nil
+func box(_ v: NSView) -> PaneText? { (v as? PaneText) ?? v.subviews.lazy.compactMap(box).first }
+pane.fill("ssh me@book 'ls -la'\nmilk"); check("the note box uses a monospaced font", box(pane.panel.contentView!)?.font?.isFixedPitch == true)
+ let v = pane.panel.contentView!; pane.panel.contentView = nil
 save(v, "pane", dark: false)
 for (dark, name) in [(false, "menu-icons-light"), (true, "menu-icons-dark")] {
     let row = NSStackView(views: every.flatMap { look in

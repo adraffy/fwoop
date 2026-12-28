@@ -12,6 +12,7 @@ for how people use it.
   - `ssh.rs`: the same conversation through `ssh host fwoop stdio`
   - `pair.rs`: pairing by one-time code or through SSH
   - `wire.rs`: messages, sending and receiving. Works over any two-way stream.
+  - `land.rs`: putting what arrived in its folder: exact copies, numbered names, replacing and the Trash
   - `serve.rs`: the long-running helper, and the far end of an SSH connection
 - `mac/`: Swift and AppKit menu bar app. `mac/Sources/App.swift` ties it together.
   - `PairWindow.swift`: showing and entering codes, and SSH pairing
@@ -63,6 +64,8 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 - Unpaired callers get no answer, not even an error.
 - Never put names, keys or content in network searches.
 - Treat every received path as hostile: go through `safe_parts`, never follow links, never overwrite.
+  Replacing is off unless the receiving computer turned it on, and moves the old one to the Trash first. If that
+  fails, both stay. Only whole transfers replace anything.
 - Received items stay in a hidden staging folder until the transfer is complete.
 - A damaged `identity.json` is an error. Never replace it silently, because that breaks every pairing.
 - Changing the handshake, `PROLOGUE`, `MAGIC`, `HELLO` or `Msg` can stop older copies from connecting. Say so.
@@ -71,6 +74,7 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 ## Testing rules
 - Never use the real `~/.fwoop`, clipboard or SSH setup in tests. Set `FWOOP_HOME`, `FWOOP_PORT` and
   `FWOOP_FIND_PORT`, use a private named pasteboard, and use the temporary SSH server in `tests/run.py`.
+- `FWOOP_TRASH` is a folder to use in place of the Trash. Always set it when a test replaces files.
 - `FWOOP_CODE_SECONDS` makes pairing codes run out sooner, never later.
 - `FWOOP_SSH` replaces the `ssh` command, like `GIT_SSH_COMMAND`.
 - A new way to fail needs a test that shows nothing is left behind.

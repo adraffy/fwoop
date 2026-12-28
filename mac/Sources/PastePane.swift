@@ -34,7 +34,7 @@ final class PastePane: NSObject {
         panel.level = .floating
         panel.minSize = NSSize(width: 380, height: 220)
 
-        text.font = .systemFont(ofSize: 14)
+        text.font = .monospacedSystemFont(ofSize: 13, weight: .regular) // Often code, a command or a link.
         text.isRichText = false
         text.allowsUndo = true
         text.isAutomaticQuoteSubstitutionEnabled = false

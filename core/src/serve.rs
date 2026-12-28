@@ -131,9 +131,9 @@ fn serve_one(tcp: TcpStream, home: &Home, app: &App, id: &crate::config::Identit
     let me = key == id.public;
     let from = peers.iter().find(|p| p.key == key).map_or("SSH".to_string(), |p| p.name.clone());
     let first = wire::recv(&mut c)?;
-    if let Msg::Landed { from, paths } = &first {
+    if let Msg::Landed { from, paths, already, replaced } = &first {
         if me {
-            app.say(json!({"event": "received", "from": from, "paths": paths}));
+            app.say(json!({"event": "received", "from": from, "paths": paths, "already": already, "replaced": replaced}));
         }
         return Ok(());
     }
@@ -147,7 +147,7 @@ fn answer(c: &mut (impl Conn + ?Sized), first: Msg, home: &Home, from: &str, app
             Msg::Push => {
                 let id = app.next.fetch_add(1, Ordering::Relaxed);
                 let mut tick = ticker(app.attached, json!({"event": "receiving", "id": id, "from": from}));
-                let got = wire::receive_payload(c, &home.inbox()?, &mut tick);
+                let got = wire::receive_payload(c, &home.inbox()?, home.settings()?.replace, &mut tick);
                 if app.attached {
                     let problem = got.as_ref().err().map(|e| format!("{e:#}"));
                     emit(json!({"event": "receiving_ended", "id": id, "from": from, "problem": problem}));
@@ -160,9 +160,10 @@ fn answer(c: &mut (impl Conn + ?Sized), first: Msg, home: &Home, from: &str, app
                     app.say(json!({"event": "text", "from": from, "text": text}));
                 }
                 if !got.paths.is_empty() {
-                    app.say(json!({"event": "received", "from": from, "paths": got.paths}));
+                    app.say(json!({"event": "received", "from": from, "paths": got.paths,
+                        "already": got.already, "replaced": got.replaced}));
                 }
-                wire::send(c, &Msg::Done { names: names(&got.paths) })
+                wire::send(c, &Msg::Done { names: names(&got.paths), already: got.already })
             }
             Msg::Pull => {
                 let p = app.clipboard(from)?;
@@ -222,7 +223,7 @@ pub fn stdio(home: Home) -> Result<()> {
                 wire::send(&mut c, &Msg::Paired { name: home.name()?, key: me })
             }
             Msg::Push => {
-                let got = wire::receive_payload(&mut c, &home.inbox()?, &mut |_| {})?;
+                let got = wire::receive_payload(&mut c, &home.inbox()?, home.settings()?.replace, &mut |_| {})?;
                 if let Some(t) = got.text {
                     let no_app = |_| anyhow!("the Fwoop app isn't running there, so its clipboard can't be set");
                     let mut app = own_app(&home).map_err(no_app)?;
@@ -234,11 +235,12 @@ pub fn stdio(home: Home) -> Result<()> {
                 }
                 if !got.paths.is_empty() {
                     if let Ok(mut app) = own_app(&home) {
-                        let _ = wire::send(&mut app, &Msg::Landed { from: "SSH".into(), paths: got.paths.clone() });
+                        let (paths, already, replaced) = (got.paths.clone(), got.already, got.replaced);
+                        let _ = wire::send(&mut app, &Msg::Landed { from: "SSH".into(), paths, already, replaced });
                         let _ = app.flush();
                     }
                 }
-                wire::send(&mut c, &Msg::Done { names: names(&got.paths) })
+                wire::send(&mut c, &Msg::Done { names: names(&got.paths), already: got.already })
             }
             Msg::Pull => {
                 // Only the app can see the clipboard, so pass its answer straight through.

@@ -1,5 +1,6 @@
 mod config;
 mod lan;
+mod land;
 mod pair;
 mod secure;
 mod serve;
@@ -30,6 +31,7 @@ const HELP: &str = "fwoop: send files, folders and text straight to your other c
   fwoop forget NAME                stop trusting a computer
   fwoop name [NEW NAME]            show or change this computer's name
   fwoop folder [FOLDER]            show or change where received files go
+  fwoop replace [on|off]           whether a new file replaces one with the same name (it goes to the Trash)
   fwoop serve                      keep running so other computers can reach this one
 
 Options for send and paste:
@@ -152,19 +154,22 @@ fn send(home: &Home, a: &Args) -> Result<()> {
     let sent = wire::send_payload(&mut *c, &payload, &mut serve::ticker(a.json, json!({"event": "progress"})));
     // If the other side gave up (a full disk, say), its reason beats our "connection closed".
     let reply = wire::recv::<Msg>(&mut *c);
-    let (sent, names) = match (sent, reply) {
+    let (sent, names, already) = match (sent, reply) {
         (_, Ok(Msg::Error { msg })) => bail!("{}: {msg}", peer.name),
         (Err(e), _) => return Err(e),
-        (Ok(s), Ok(Msg::Done { names })) => (s, names),
+        (Ok(s), Ok(Msg::Done { names, already })) => (s, names, already),
         (_, Err(e)) => return Err(e),
         _ => bail!("unexpected answer"),
     };
     let ms = start.elapsed().as_millis() as u64;
     if a.json {
         serve::emit(json!({"event": "sent", "to": peer.name, "via": via, "files": sent.files,
-            "bytes": sent.bytes, "names": names, "skipped": sent.skipped, "ms": ms}));
+            "bytes": sent.bytes, "names": names, "already": already, "skipped": sent.skipped, "ms": ms}));
     } else {
         println!("Sent to {} over {via}: {} file(s), {} in {:.1}s", peer.name, sent.files, human(sent.bytes), ms as f64 / 1000.0);
+        if already > 0 {
+            println!("{already} already there, so not added again");
+        }
         for s in sent.skipped {
             println!("Skipped {} (a link or special file)", s.display());
         }
@@ -181,10 +186,10 @@ fn paste(home: &Home, a: &Args) -> Result<()> {
     let (mut c, via) = reach(home, &peer, a.via.as_deref(), !a.json)?;
     wire::send(&mut *c, &Msg::Pull)?;
     c.flush()?;
-    let got = wire::receive_payload(&mut *c, &dest, &mut serve::ticker(a.json, json!({"event": "progress"}))).map_err(|e| anyhow!("{}: {e:#}", peer.name))?;
+    let got = wire::receive_payload(&mut *c, &dest, home.settings()?.replace, &mut serve::ticker(a.json, json!({"event": "progress"}))).map_err(|e| anyhow!("{}: {e:#}", peer.name))?;
     if a.json {
         serve::emit(json!({"event": "pasted", "from": peer.name, "via": via, "paths": got.paths,
-            "text": got.text, "bytes": got.bytes}));
+            "text": got.text, "bytes": got.bytes, "already": got.already, "replaced": got.replaced}));
     } else if let Some(t) = got.text {
         print!("{t}");
         std::io::stdout().flush()?;
@@ -304,6 +309,23 @@ fn run() -> Result<()> {
                 serve::emit(json!({"event": "folder", "path": dir}));
             } else {
                 println!("{}", dir.display());
+            }
+            Ok(())
+        }
+        Some("replace") => {
+            let mut s = home.settings()?;
+            if let Some(w) = a.words.get(1) {
+                s.replace = match w.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => bail!("choose on or off"),
+                };
+                home.save_settings(&s)?;
+            }
+            if a.json {
+                serve::emit(json!({"event": "replace", "on": s.replace}));
+            } else {
+                println!("{}", if s.replace { "on" } else { "off" });
             }
             Ok(())
         }

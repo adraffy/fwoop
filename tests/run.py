@@ -32,7 +32,8 @@ FIND = free_port()
 class Computer:
     def __init__(self, name):
         self.name, self.home, self.port = name, T / name, free_port()
-        self.env = {**os.environ, "FWOOP_HOME": str(self.home), "FWOOP_PORT": str(self.port), "FWOOP_FIND_PORT": str(FIND)}
+        self.trash = T / f"{name}-trash"; self.trash.mkdir()     # so your real Trash is left alone
+        self.env = {**os.environ, "FWOOP_HOME": str(self.home), "FWOOP_PORT": str(self.port), "FWOOP_FIND_PORT": str(FIND), "FWOOP_TRASH": str(self.trash)}
         self.clip, self.events, self.p = {}, [], None
         self.run("name", name)
     def run(self, *a, input=None, env={}, cwd=None):
@@ -168,8 +169,22 @@ try:
         check("links are reported, not silently lost", len(r.get("skipped", [])) == 1)
         check("programs stay runnable", os.access(b.inbox / "Trip/run.sh", os.X_OK))
         check("the app hears about it", wait(lambda: any(e["event"] == "received" and e["from"] == "mini" for e in b.events)))
-        a.json("send", src / "one.txt")
-        check("nothing is overwritten", (b.inbox / "one 2.txt").exists() and (b.inbox / "one.txt").exists())
+        one = src / "one.txt"; got = lambda n: (b.inbox / n).read_text() if (b.inbox / n).is_file() else None
+        before = tree(b.inbox); r = a.json("send", src / "Trip", one)
+        check("an exact copy isn't added twice", tree(b.inbox) == before and r.get("already") == 2, str(r)[:200])
+        check("and both sides hear about that", wait(lambda: any(e.get("already") == 2 and len(e["paths"]) == 2 for e in b.events)))
+        one.write_text("other"); r = a.json("send", one)
+        check("nothing is overwritten", (got("one.txt"), got("one 2.txt"), r.get("already")) == ("first", "other", 0), str(r)[:200])
+        check("replacing is off until it's switched on", b.run("replace").stdout == "off\n" and b.run("replace", "on").stdout == "on\n" and b.run("replace", "maybe").returncode == 1)
+        one.write_text("newest"); a.json("send", one)
+        check("replacing puts the old one in the Trash", (got("one.txt"), got("one 2.txt"), got("one 3.txt"), tree(b.trash).keys()) == ("newest", "other", None, {"one.txt"}) and (b.trash / "one.txt").read_text() == "first")
+        check("and the app hears about it", wait(lambda: any(e.get("replaced") == 1 for e in b.events)))
+        (T / "v2/Trip").mkdir(parents=True); (T / "v2/Trip/only.txt").write_text("new"); a.json("send", T / "v2/Trip")
+        check("a replaced folder goes to the Trash whole", tree(b.inbox / "Trip").keys() == {"only.txt"} and tree(b.trash / "Trip") == want)
+        (T / "v3").mkdir(); (T / "v3/Trip").write_text("a file"); a.json("send", T / "v3/Trip")
+        check("a file never replaces a folder", tree(b.inbox / "Trip").keys() == {"only.txt"} and got("Trip 2") == "a file")
+        b.trash.chmod(0o500); one.write_text("last"); a.json("send", one); b.trash.chmod(0o700)
+        check("if the Trash isn't available, both are kept", (got("one.txt"), got("one 3.txt")) == ("newest", "last"))
         r = a.json("send", "--text", input="Shopping: milk/eggs\nmore")
         check("a note becomes a named file", (b.inbox / "Shopping milk eggs.txt").read_text() == "Shopping: milk/eggs\nmore", str(r.get("names")))
         a.json("send", "--clipboard", input="for your clipboard")
@@ -177,6 +192,7 @@ try:
         b.clip = {"files": [str(src / "Trip")]}
         r = a.json("paste", here)
         check("copy there, paste here: folder", tree(here / "Trip") == want, str(r)[:160])
+        r = a.json("paste", here); check("pasting it again doesn't add a second copy", r["already"] == 1 and [p.name for p in here.iterdir()] == ["Trip"], str(r)[:160])
         b.clip = {"text": "héllo"}
         check("copy there, paste here: text", a.json("paste", here).get("text") == "héllo")
         b.clip = {}
@@ -222,10 +238,10 @@ try:
         marker = b"FIND-ME-" * 4; f = src / "marker-name.txt"; f.write_bytes(marker * 100); through(); a.json("send", f)
         keys = [bytes.fromhex(json.loads((x.home / "identity.json").read_text())["public"]) for x in (a, b)]
         check("an eavesdropper sees no content, names or keys", len(wire) > 3000 and not any(x in wire for x in [b"FIND-ME", b"marker-name", b"mini", b"book", *keys]), f"{len(wire)} bytes captured")
-        big = src / "big.bin"; big.write_bytes(os.urandom(5_000_000)); before = tree(b.inbox); flip["on"] = True; through()
+        big = src / "big.bin"; big.write_bytes(os.urandom(5_000_000)); (b.inbox / "big.bin").write_text("old"); before = tree(b.inbox), tree(b.trash); flip["on"] = True; through()
         r = a.json("send", big); time.sleep(0.3)
         check("the app hears that it didn't finish", any(e["event"] == "receiving_ended" and e["problem"] for e in b.events), str(b.events[-1]))
-        check("a tampered transfer is thrown away", r["event"] == "error" and not flip["on"] and tree(b.inbox) == before, r.get("message"))
+        check("a tampered transfer is thrown away", r["event"] == "error" and not flip["on"] and (tree(b.inbox), tree(b.trash)) == before, r.get("message"))
 
     if PART in ("ssh", "speed"):
         d = T / "ssh"; d.mkdir(mode=0o700); port = free_port()
@@ -250,6 +266,8 @@ try:
         check("copy there, paste here over SSH", r.get("via") == "SSH" and tree(pathlib.Path(r["paths"][0])) == want, str(r)[:160])
         seen = len(b.events); c.json("send", src / "one.txt", "--via", "ssh", env=ssh)
         check("the app hears about SSH arrivals", wait(lambda: any(e["event"] == "received" for e in b.events[seen:])))
+        seen = len(b.events); r = c.json("send", src / "one.txt", "--via", "ssh", env=ssh)
+        check("an exact copy over SSH isn't added twice", r.get("already") == 1 and not (b.inbox / "one 2.txt").exists() and wait(lambda: any(e.get("already") == 1 for e in b.events[seen:])), str(r)[:160])
         c.json("send", "--clipboard", "--via", "ssh", input="via ssh", env=ssh)
         check("text reaches the other clipboard over SSH", wait(lambda: any(e.get("text") == "via ssh" for e in b.events)))
         r = c.json("send", src / "one.txt", env=ssh)

@@ -1,11 +1,13 @@
 //! The conversation between two computers. It runs over any two-way stream, so the
 //! same code serves the local network and SSH.
+use crate::land::{self, free_path, Landing};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub trait Conn: Read + Write + Send {}
 impl<T: Read + Write + Send> Conn for T {}
@@ -13,6 +15,8 @@ impl<T: Read + Write + Send> Conn for T {}
 const MAX_MSG: usize = 1 << 20;
 const MAX_TEXT: u64 = 16 << 20;
 const CHUNK: usize = 256 << 10;
+/// How long to look for exact copies. The other computer hangs up after a minute of silence.
+const COMPARE: Duration = Duration::from_secs(20);
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -27,7 +31,14 @@ pub enum Msg {
     Pair { name: String, key: String, secret: String },
     Paired { name: String, key: String },
     /// From this computer's own SSH helper to its running app.
-    Landed { from: String, paths: Vec<PathBuf> },
+    Landed {
+        from: String,
+        paths: Vec<PathBuf>,
+        #[serde(default)]
+        already: u64,
+        #[serde(default)]
+        replaced: u64,
+    },
     /// The first item also says how many bytes are coming in total, so both ends can show how far along it is.
     /// Older copies leave `total` out and ignore it.
     Dir {
@@ -45,7 +56,12 @@ pub enum Msg {
     },
     Text { size: u64 },
     End { files: u64, bytes: u64 },
-    Done { names: Vec<String> },
+    Done {
+        names: Vec<String>,
+        /// How many of those were already there. Older copies leave it out.
+        #[serde(default)]
+        already: u64,
+    },
     Error { msg: String },
 }
 
@@ -101,7 +117,7 @@ pub struct Sent {
     pub skipped: Vec<PathBuf>,
 }
 
-fn is_junk(name: &str) -> bool {
+pub fn is_junk(name: &str) -> bool {
     matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini") || name.starts_with("._")
 }
 
@@ -129,6 +145,7 @@ pub fn send_payload(c: &mut (impl Conn + ?Sized), p: &Payload, progress: &mut dy
         Payload::Files(paths) => {
             let full = |p: &PathBuf| fs::canonicalize(p).map_or(0, |p| measure(&p));
             sent.total = paths.iter().fold(0, |sum: u64, p| sum.saturating_add(full(p)));
+            let mut used = HashSet::new();
             for path in paths {
                 let full = fs::canonicalize(path).with_context(|| format!("can't open {}", path.display()))?;
                 let name = full
@@ -136,6 +153,8 @@ pub fn send_payload(c: &mut (impl Conn + ?Sized), p: &Payload, progress: &mut dy
                     .and_then(|n| n.to_str())
                     .ok_or_else(|| anyhow!("can't send {}", path.display()))?
                     .to_string();
+                // Two things from different places can have the same name, and shouldn't end up as one.
+                let name = land::numbered(&name).find(|n| used.insert(n.to_lowercase())).unwrap();
                 if sent.name.is_empty() {
                     sent.name = name.clone();
                 }
@@ -217,7 +236,10 @@ fn send_tree(
 
 #[derive(Default, Debug)]
 pub struct Received {
+    /// Where everything is now, including what was already here.
     pub paths: Vec<PathBuf>,
+    pub already: u64,
+    pub replaced: u64,
     pub text: Option<String>,
     pub files: u64,
     pub bytes: u64,
@@ -256,19 +278,6 @@ pub fn safe_parts(path: &str, windows: bool) -> Option<Vec<String>> {
     (parts.len() < 200).then_some(parts)
 }
 
-/// "report.pdf", then "report 2.pdf", and so on. Never replaces a file that's already there.
-fn free_path(dir: &Path, name: &str) -> PathBuf {
-    let first = dir.join(name);
-    if fs::symlink_metadata(&first).is_err() {
-        return first;
-    }
-    let (stem, ext) = match name.rfind('.') {
-        Some(i) if i > 0 => name.split_at(i),
-        _ => (name, ""),
-    };
-    (2..).map(|n| dir.join(format!("{stem} {n}{ext}"))).find(|p| fs::symlink_metadata(p).is_err()).unwrap()
-}
-
 /// Holds things while they arrive, and is deleted if the transfer doesn't finish.
 struct Staging(PathBuf);
 impl Drop for Staging {
@@ -280,6 +289,7 @@ impl Drop for Staging {
 pub fn receive_payload(
     c: &mut (impl Conn + ?Sized),
     dest: &Path,
+    replace: bool,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Received> {
     let mut got = Received::default();
@@ -301,6 +311,10 @@ pub fn receive_payload(
                 fs::create_dir_all(parent)?;
                 // Two names can clash here even if they didn't there, e.g. "a.txt" and "A.txt".
                 let target = free_path(parent, target.file_name().unwrap().to_str().unwrap());
+                let name = target.file_name().unwrap().to_str().unwrap().to_string();
+                if staging.as_ref().is_some_and(|s| s.0 == parent) && !top.contains(&name) {
+                    top.push(name);
+                }
                 let mut o = fs::OpenOptions::new();
                 o.write(true).create_new(true);
                 #[cfg(unix)]
@@ -346,12 +360,21 @@ pub fn receive_payload(
         }
     }
     if let Some(s) = &staging {
+        let until = Instant::now() + COMPARE;
         for name in &top {
             let from = s.0.join(name);
             if fs::symlink_metadata(&from).is_ok() {
-                let to = free_path(dest, name);
-                fs::rename(&from, &to)?;
-                got.paths.push(to);
+                got.paths.push(match land::land(&from, dest, name, replace, until)? {
+                    Landing::New(p) => p,
+                    Landing::Already(p) => {
+                        got.already += 1;
+                        p
+                    }
+                    Landing::Replaced(p) => {
+                        got.replaced += 1;
+                        p
+                    }
+                });
             }
         }
     }
@@ -401,7 +424,7 @@ mod tests {
     fn roundtrip(msgs: impl FnOnce(&mut Vec<u8>), dest: &Path) -> Result<Received> {
         let mut b = vec![];
         msgs(&mut b);
-        receive_payload(&mut std::io::Cursor::new(b), dest, &mut |_| {})
+        receive_payload(&mut std::io::Cursor::new(b), dest, true, &mut |_| {})
     }
 
     #[test]
@@ -419,13 +442,47 @@ mod tests {
         let all = Payload::Files(vec![src, root.join("c")]);
         send_payload(&mut wire, &all, &mut |p| out.push((p.bytes, p.total, p.name.to_string()))).unwrap();
         wire.set_position(0);
-        receive_payload(&mut wire, &dest, &mut |p| back.push((p.bytes, p.total, p.name.to_string()))).unwrap();
+        receive_payload(&mut wire, &dest, false, &mut |p| back.push((p.bytes, p.total, p.name.to_string()))).unwrap();
         let want = [300, 1000, 1024].map(|n| (n, 1024, "Trip".to_string()));
         assert_eq!((&out[..], &back[..]), (&want[..], &want[..]));
         fs::remove_dir_all(&root).unwrap();
         // What an older copy sends has no total, and that's fine.
         let old = r#"{"t":"file","path":"a","size":1,"exec":false,"mtime":null}"#;
         assert!(matches!(serde_json::from_str(old).unwrap(), Msg::File { total: None, .. }));
+    }
+
+    #[test]
+    fn things_with_the_same_name_all_arrive() {
+        let root = std::env::temp_dir().join(format!("fwoop-same-{}", std::process::id()));
+        let dest = root.join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        for d in ["1", "2"] {
+            fs::create_dir_all(root.join(d).join("Trip")).unwrap();
+            fs::write(root.join(d).join("a.txt"), d).unwrap();
+            fs::write(root.join(d).join("Trip/in"), d).unwrap();
+        }
+        let read = |n: &str| fs::read_to_string(dest.join(n)).unwrap();
+        let mut wire = std::io::Cursor::new(vec![]);
+        let all = ["1/a.txt", "2/a.txt", "1/Trip", "2/Trip"].map(|p| root.join(p)).to_vec();
+        send_payload(&mut wire, &Payload::Files(all), &mut |_| {}).unwrap();
+        wire.set_position(0);
+        assert_eq!(receive_payload(&mut wire, &dest, false, &mut |_| {}).unwrap().paths.len(), 4);
+        assert_eq!(["a.txt", "a 2.txt", "Trip/in", "Trip 2/in"].map(read), ["1", "2", "1", "2"]);
+        // An older copy sends the same name twice, and names that only differ in case clash on most Macs.
+        fs::remove_dir_all(&dest).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        let file = |p: &str| Msg::File { path: p.into(), size: 1, exec: false, mtime: None, total: None };
+        let got = roundtrip(|b| {
+            for (n, c) in [("a.txt", b"1"), ("a.txt", b"2"), ("A.txt", b"3")] {
+                send(b, &file(n)).unwrap();
+                b.extend(c);
+            }
+            send(b, &Msg::End { files: 3, bytes: 3 }).unwrap()
+        }, &dest).unwrap();
+        let mut have: Vec<_> = got.paths.iter().map(|p| fs::read_to_string(p).unwrap()).collect();
+        have.sort();
+        assert_eq!((have, fs::read_dir(&dest).unwrap().count()), (["1", "2", "3"].map(String::from).to_vec(), 3));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

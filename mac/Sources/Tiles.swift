@@ -52,6 +52,8 @@ final class TileView: NSView {
 final class Tiles {
     enum Edge: String, CaseIterable {
         case left, right, top, bottom
+        /// A screen with that side filled in, like the ones in macOS's Move & Resize menu.
+        var picture: NSImage? { NSImage(systemSymbolName: "rectangle.\(rawValue)half.filled", accessibilityDescription: nil) }
         /// Along the top or bottom, tiles go side by side.
         var across: Bool { self == .top || self == .bottom }
     }

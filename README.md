@@ -20,6 +20,11 @@ Sends files, folders and text straight between your own computers, over the loca
 | Drag files to the drop zone at the screen edge | They arrive in Downloads. Change that with **Change Folder**, and move the zone with **Drop Zone**. |
 | Press Control-Option-N | Type or paste a note or picture. It arrives as a file. |
 
+Nothing you have is lost. An exact copy of something that's already there isn't added again. Anything else with the
+same name gets a number, like `report 2.pdf`. If you'd rather have the new one take its place, turn on
+**Replace Existing Files**, and the old one goes to the Trash. Each computer has its own setting, for the files it
+receives and the ones you paste into its Finder folders. If the Trash isn't available, both are kept.
+
 To paste in one step, choose **Enable One-Step Paste** and switch on Fwoop under Accessibility in System Settings.
 Without it, Fwoop puts things on your clipboard and you press Command-V. You also do that if you switch apps
 while it's fetching, or if it takes more than 5 seconds. Each new build needs this switched on again.

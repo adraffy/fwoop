@@ -12,6 +12,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     private var rows: [String: NSMenuItem] = [:]
     private var menuOpen = false, menuBlocked = false
     private var inbox: URL?
+    private var replacing = false { didSet { replaceRow?.state = replacing ? .on : .off } }
+    private weak var replaceRow: NSMenuItem?
     private var peers: [String] { computers.names }
     private var problem: String? { didSet { showState() } }
 
@@ -45,6 +47,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             self?.refreshInbox()
             self?.computers.check() // Finds out early if macOS is blocking the network.
         }
+        readReplacing()
         pairing.onPaired = { [weak self] name in
             self?.toast.show("Paired with \(name)", "Drag a file, and a drop zone appears at the edge of your screen.", symbol: "link")
             // Ask about Downloads now, while you're here, not when the first file arrives.
@@ -101,10 +104,30 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             let files = (e["paths"] as? [String] ?? []).map { URL(fileURLWithPath: $0) }
             guard let first = files.first else { return }
             icon.burst()
-            let title = files.count == 1 ? first.lastPathComponent : "\(first.lastPathComponent) and \(files.count - 1) more"
-            toast.show(title, "From \(from). Drag it out, or click to see it.", files: files, seconds: 10)
+            toast.show(App.title(first, of: files.count), "From \(from). \(App.about(e, count: files.count) ?? "Drag it out, or click to see it.")", files: files, seconds: 10)
         default: break
         }
+    }
+
+    static func title(_ first: URL, of count: Int) -> String {
+        count == 1 ? first.lastPathComponent : "\(first.lastPathComponent) and \(count - 1) more"
+    }
+    /// What to say about files that arrived when you had some of them before, or nil if they're all new.
+    static func about(_ e: JSON, count: Int) -> String? {
+        let already = e["already"] as? Int ?? 0, replaced = e["replaced"] as? Int ?? 0
+        if already > 0, already == count { return count == 1 ? "You already have it, so there's no second copy." : "You already have these, so there are no second copies." }
+        if replaced > 0 { return replaced == 1 ? "The old one is in the Trash." : "\(replaced) old ones are in the Trash." }
+        return already > 0 ? "You already had \(already) of these." : nil
+    }
+    /// The same for the computer that sent them.
+    static func sent(_ j: JSON, to name: String) -> (title: String, detail: String) {
+        let skipped = (j["skipped"] as? [String])?.count ?? 0, already = j["already"] as? Int ?? 0
+        let names = j["names"] as? [String] ?? []
+        let what = names.isEmpty ? "Text" : names.count == 1 ? names[0] : "\(names.count) items"
+        let nothingNew = already > 0 && already == names.count
+        return (nothingNew ? "\(name) already has it" : "Sent to \(name)", what
+            + (already > 0 && !nothingNew ? ". \(already) already there." : "")
+            + (skipped == 0 ? "" : "\(already > 0 && !nothingNew ? "" : ".") Skipped \(skipped) link\(skipped == 1 ? "" : "s")."))
     }
 
     /// Finds out where received files really go. With nothing paired there's no need for macOS to ask yet.
@@ -158,10 +181,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             self?.moves.end(move)
             switch r {
             case .success(let j):
-                let skipped = (j["skipped"] as? [String])?.count ?? 0
-                let names = j["names"] as? [String] ?? []
-                let what = names.isEmpty ? "Text" : names.count == 1 ? names[0] : "\(names.count) items"
-                self?.toast.show("Sent to \(name)", skipped == 0 ? what : "\(what). Skipped \(skipped) link\(skipped == 1 ? "" : "s").", seconds: 3)
+                let say = App.sent(j, to: name)
+                self?.toast.show(say.title, say.detail, seconds: 3)
             case .failure(let e):
                 self?.toast.show("Didn't send", e.localizedDescription, symbol: "exclamationmark.triangle")
                 failed()
@@ -185,7 +206,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
                     return self.pasteHere(from: name, start)
                 }
                 let files = (j["paths"] as? [String] ?? []).map { URL(fileURLWithPath: $0) }
-                if folder != nil { return NSWorkspace.shared.activateFileViewerSelecting(files) }
+                if folder != nil {
+                    NSWorkspace.shared.activateFileViewerSelecting(files)
+                    if let first = files.first, let say = App.about(j, count: files.count) { self.toast.show(App.title(first, of: files.count), say, files: files) }
+                    return
+                }
                 Clipboard.write(files: files)
                 self.pasteHere(from: name, start, files: files)
             case .failure(let e):
@@ -224,6 +249,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     func menuWillOpen(_ menu: NSMenu) {
         menuOpen = true
         computers.check()
+        readReplacing()
     }
     func menuDidClose(_ menu: NSMenu) { menuOpen = false }
 
@@ -289,11 +315,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         if !Clipboard.allowed { addPermission("Allow Pasting From Here…", #selector(allowClipboard)) }
         add("Show Files", #selector(openInbox))
         add("Change Folder…", #selector(chooseInbox))
+        add("Replace Existing Files", #selector(toggleReplacing))
+        replaceRow = menu.items.last
+        replaceRow?.state = replacing ? .on : .off
+        replaceRow?.toolTip = "When a file with the same name arrives, the old one goes to the Trash. When this is off, the new one gets a number, like “report 2.pdf”."
         if !peers.isEmpty {
             let i = NSMenuItem(title: "Drop Zone", action: nil, keyEquivalent: ""), sub = NSMenu()
             for e in Tiles.Edge.allCases {
                 add(e.rawValue.capitalized, #selector(moveTiles(_:)), value: e.rawValue, to: sub)
                 sub.items.last?.state = e == tiles.edge ? .on : .off
+                sub.items.last?.image = e.picture
             }
             i.submenu = sub
             menu.addItem(i)
@@ -345,6 +376,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             }
         }
     }
+    private func readReplacing(_ change: [String] = []) {
+        core.run(["replace"] + change) { [weak self] r in
+            switch r {
+            case .success(let j): if let on = j["on"] as? Bool { self?.replacing = on }
+            case .failure(let e): if !change.isEmpty { self?.toast.show("Couldn't change that", e.localizedDescription, symbol: "exclamationmark.triangle") }
+            }
+        }
+    }
+    @objc private func toggleReplacing() { readReplacing([replacing ? "off" : "on"]) }
     @objc private func toggleLogin() {
         do {
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }
