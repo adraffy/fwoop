@@ -16,6 +16,8 @@ for how people use it.
 - `mac/`: Swift and AppKit menu bar app. `mac/Sources/App.swift` ties it together.
   - `PairWindow.swift`: showing and entering codes, and SSH pairing
   - `Computers.swift`: the paired list, and whether each one answers
+  - `Moves.swift`: progress, beside the menu bar icon and at the top of the menu
+  - `Tiles.swift`: the drop zone, with a tile for each computer
   - `AutoPaste.swift`: presses ⌘V after a paste arrives, when the Accessibility permission allows it
   - `MenuIcon.swift`: draws the menu bar icon in code: not paired, paired, moving and problem
   - `mac/Icon/`: the app icon, and the README's pictures of the menu bar icon. Run `mac/Icon/make.sh` after changing
@@ -49,8 +51,11 @@ Run all of these after changing `core/`. Everything works with Apple's command l
   try, and then give the reason. Never lose what someone wrote because it didn't send.
 - **Menu words.** Short, and no computer names in actions: the checkmark or submenu says which one. End with … only when choosing the item isn't
   the last step: it needs more from the person, or always asks them to confirm. Only **Make Active** changes the active computer.
+  A raised hand marks items that need a macOS permission.
 - **The icon tells the truth.** Its warning clears by itself once the problem is gone. Check any change to it at
   18 by 18, in light and dark: stripes need thick bars and thin gaps to still look like an F.
+- **Progress lives in the menu.** A percentage beside the icon and a line at the top of the menu, with no extra window.
+  The first `Dir` or `File` message carries the total. Older copies leave it out, so 0 means unknown.
 - **Say the real reason.** A blocked network, a refused connection and a wrong code are different messages.
 
 ## Security rules
@@ -78,6 +83,7 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 - Local network permission belongs to the app that starts Fwoop. `fwoop` run from a terminal can be blocked
   while the app works, and the other way round. A blocked app can still search by broadcast and get
   answers, but its connections fail with "no route to host".
+- When files arrive over SSH, the app there only hears once they're all in, so it can't show progress.
 - One computer can answer a search from several addresses. Try a pairing code once per computer, not per address.
 - The Accessibility permission belongs to one exact build. After a rebuild its switch still looks on but does nothing,
   so `AutoPaste.ask` clears Fwoop's own entry before asking again.
@@ -86,7 +92,7 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 - `core/.cargo/config.toml` turns on hardware encryption for ARM. Without it, LAN transfers are several times slower.
 
 ## Not done yet
-- Pairing and connecting have worked between two real Macs on one Wi-Fi network. Hotkeys, drop tiles and
+- Pairing and connecting have worked between two real Macs on one Wi-Fi network. Hotkeys, the drop zone and
   pasting into Finder are untested by hand.
 - No Windows app. The core compiles for Windows but has never run there.
 - No waiting for sleeping computers, no picker for 3 or more, and no resuming interrupted transfers.

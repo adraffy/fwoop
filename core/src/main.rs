@@ -129,16 +129,6 @@ fn stdin_text() -> Result<String> {
     Ok(s)
 }
 
-fn ticker(on: bool) -> impl FnMut(u64) {
-    let mut last = Instant::now();
-    move |bytes| {
-        if on && last.elapsed().as_millis() > 200 {
-            serve::emit(json!({"event": "progress", "bytes": bytes}));
-            last = Instant::now();
-        }
-    }
-}
-
 fn send(home: &Home, a: &Args) -> Result<()> {
     let payload = if a.clipboard {
         Payload::Text(stdin_text()?)
@@ -159,7 +149,7 @@ fn send(home: &Home, a: &Args) -> Result<()> {
     let start = Instant::now();
     let (mut c, via) = reach(home, &peer, a.via.as_deref(), !a.json)?;
     wire::send(&mut *c, &Msg::Push)?;
-    let sent = wire::send_payload(&mut *c, &payload, &mut ticker(a.json));
+    let sent = wire::send_payload(&mut *c, &payload, &mut serve::ticker(a.json, json!({"event": "progress"})));
     // If the other side gave up (a full disk, say), its reason beats our "connection closed".
     let reply = wire::recv::<Msg>(&mut *c);
     let (sent, names) = match (sent, reply) {
@@ -191,7 +181,7 @@ fn paste(home: &Home, a: &Args) -> Result<()> {
     let (mut c, via) = reach(home, &peer, a.via.as_deref(), !a.json)?;
     wire::send(&mut *c, &Msg::Pull)?;
     c.flush()?;
-    let got = wire::receive_payload(&mut *c, &dest, &mut ticker(a.json)).map_err(|e| anyhow!("{}: {e:#}", peer.name))?;
+    let got = wire::receive_payload(&mut *c, &dest, &mut serve::ticker(a.json, json!({"event": "progress"}))).map_err(|e| anyhow!("{}: {e:#}", peer.name))?;
     if a.json {
         serve::emit(json!({"event": "pasted", "from": peer.name, "via": via, "paths": got.paths,
             "text": got.text, "bytes": got.bytes}));

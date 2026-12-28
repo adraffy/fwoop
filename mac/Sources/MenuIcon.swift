@@ -45,13 +45,6 @@ final class MenuIcon {
         show(Self.image(next))
     }
 
-    /// The words beside the icon while something moves. Long names are cut, because macOS hides
-    /// menu bar items that don't fit.
-    static func label(_ name: String, bytes: Int64? = nil) -> String {
-        let short = name.count > 18 ? name.prefix(17).trimmingCharacters(in: .whitespaces) + "…" : name
-        return " " + short + (bytes.map { " · " + ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "")
-    }
-
     // MARK: Drawing, on an 18 by 18 grid with y going down
 
     private static var drawn: [Look: NSImage] = [:]

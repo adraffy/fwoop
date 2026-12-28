@@ -62,15 +62,15 @@ final class Computers {
         case .checking: return "Checking…"
         case .reachable: return "Reachable"
         case .blocked: return c.ssh ? "Blocked by macOS, will try SSH" : "Blocked by macOS"
-        case .away: return c.ssh ? "Not found, will try SSH" : "Not found"
+        case .away: return c.ssh ? "Offline, will try SSH" : "Offline"
         }
     }
 
-    /// The name, then a green dot if it answers, or a few words if it doesn't.
+    /// The name, then a green dot if it answers, an empty one if it's offline, or a few words.
     func title(_ c: One) -> NSAttributedString {
         let s = NSMutableAttributedString(string: c.name, attributes: [.font: NSFont.menuFont(ofSize: 0)])
-        let here = status[c.name] == .reachable
-        s.append(NSAttributedString(string: here ? "  ●" : "   " + describe(c), attributes: [
+        let here = status[c.name] == .reachable, away = status[c.name] == .away
+        s.append(NSAttributedString(string: here ? "  ●" : away ? "  ○ " + describe(c) : "   " + describe(c), attributes: [
             .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
             .foregroundColor: here ? NSColor.systemGreen : NSColor.secondaryLabelColor,
         ]))
@@ -80,7 +80,8 @@ final class Computers {
     /// Fills in a computer's row in the menu. The dot also says "Reachable" to screen readers and when pointed at.
     func fill(_ row: NSMenuItem, _ c: One) {
         row.attributedTitle = title(c)
-        row.toolTip = status[c.name] == .reachable ? describe(c) : nil
+        row.toolTip = status[c.name] == .reachable ? describe(c)
+            : status[c.name] == .away ? "It may be asleep, on another network, or not running Fwoop." : nil
         row.setAccessibilityLabel("\(c.name), \(describe(c))")
     }
 }

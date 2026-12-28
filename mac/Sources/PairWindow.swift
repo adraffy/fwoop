@@ -261,7 +261,7 @@ final class PairWindow: NSObject, NSWindowDelegate {
         tick.contentTintColor = .systemGreen
         result.lineBreakMode = .byTruncatingMiddle
         result.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let next = text(NSTextField(wrappingLabelWithString: "Drag a file and drop it on the tile at the screen edge, or copy on one computer and press ⌃⌥V on the other."), size: 11)
+        let next = text(NSTextField(wrappingLabelWithString: "Drag a file to the drop zone at the screen edge, or copy on one computer and press ⌃⌥V on the other."), size: 11)
         next.textColor = .secondaryLabelColor
         next.alignment = .center
         success = NSStackView(views: [tick, text(result, size: 17, weight: .semibold), next])

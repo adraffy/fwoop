@@ -1,7 +1,7 @@
 //! The part that stays running. With `--app` it speaks JSON lines to the native app,
 //! which owns everything tied to one system: the clipboard, hotkeys and windows.
 use crate::config::{Home, Peer};
-use crate::wire::{self, Conn, Msg, Payload};
+use crate::wire::{self, Conn, Msg, Payload, Progress};
 use crate::{lan, secure};
 use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
@@ -12,7 +12,7 @@ use std::net::{Ipv4Addr, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_CONNECTIONS: usize = 32;
 
@@ -37,6 +37,19 @@ pub fn emit(v: Value) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{v}");
     let _ = out.flush();
+}
+
+/// Reports progress to the app a few times a second. Quick transfers finish before the first report.
+pub fn ticker(on: bool, about: Value) -> impl FnMut(Progress) {
+    let mut last = Instant::now();
+    move |p| {
+        if on && last.elapsed().as_millis() > 200 {
+            let mut e = about.clone();
+            (e["bytes"], e["total"], e["name"]) = (p.bytes.into(), p.total.into(), p.name.into());
+            emit(e);
+            last = Instant::now();
+        }
+    }
 }
 
 impl App {
@@ -132,7 +145,14 @@ fn answer(c: &mut (impl Conn + ?Sized), first: Msg, home: &Home, from: &str, app
         match first {
             Msg::Ping => wire::send(c, &Msg::Pong { name: home.name()? }),
             Msg::Push => {
-                let got = wire::receive_payload(c, &home.inbox()?, &mut |_| {})?;
+                let id = app.next.fetch_add(1, Ordering::Relaxed);
+                let mut tick = ticker(app.attached, json!({"event": "receiving", "id": id, "from": from}));
+                let got = wire::receive_payload(c, &home.inbox()?, &mut tick);
+                if app.attached {
+                    let problem = got.as_ref().err().map(|e| format!("{e:#}"));
+                    emit(json!({"event": "receiving_ended", "id": id, "from": from, "problem": problem}));
+                }
+                let got = got?;
                 if let Some(text) = &got.text {
                     if !app.attached {
                         bail!("the Fwoop app isn't running there, so its clipboard can't be set");

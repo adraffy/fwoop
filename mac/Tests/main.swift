@@ -207,6 +207,36 @@ check("the active computer's actions come first, and it's checked", Array(shownM
 check("it only shows shortcuts that work from anywhere", menu.items.filter { !$0.keyEquivalent.isEmpty }.map { $0.keyEquivalent } == ["v", "n"])
 check("the green dot says Reachable to screen readers", menu.items.contains { $0.accessibilityLabel() == "MacBook, Reachable" && $0.toolTip == "Reachable" })
 check("another computer has the same actions, gray if it can't be reached", under("Windows PC") == ["-Paste", "-Write…", "-Send Files…", "Make Active", "Forget…"] && under("MacBook") == ["Forget…"], "\(under("Windows PC")) \(under("MacBook"))")
+let far = root.appendingPathComponent("far")
+try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"Old Mac\",\"why\":\"no answer\"},{\"name\":\"Server\",\"ssh\":\"me@server\",\"why\":\"no answer\"}]}'\n".write(to: far, atomically: true, encoding: .utf8)
+try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: far.path)
+let apart = Computers(core: Core(helper: far)); apart.check(); wait { apart.all.contains { apart.describe($0).hasPrefix("Offline") } }
+let farRows = apart.all.map { c in let i = NSMenuItem(); apart.fill(i, c); return i }
+check("one that doesn't answer is offline, and says why that might be", farRows.map { $0.attributedTitle!.string } == ["Old Mac  ○ Offline", "Server  ○ Offline, will try SSH"] && farRows.allSatisfy { $0.toolTip?.contains("asleep") == true } && apart.usable("Old Mac"), "\(farRows.map { $0.attributedTitle!.string })")
+// What's moving, with reports like the ones the core sends. The menu stays built throughout, as when it's open.
+func fromCore(_ e: JSON) -> JSON { try! JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: e)) as! JSON }
+func report(_ id: Int, _ bytes: Int64, _ total: Int64) -> JSON { fromCore(["event": "receiving", "id": id, "from": "MacBook", "bytes": bytes, "total": total, "name": "movie.mov"]) }
+let quiet = built()
+whole.handle(report(7, 1_200_000_000, 3_400_000_000))
+check("a big transfer appears in a menu that's already open", titles(menu) == ["-Receiving from MacBook: 1.2 of 3.4 GB"] + quiet && menu.items[1].isSeparatorItem && menu.items[0].toolTip == "movie.mov", "\(titles(menu))")
+whole.handle(report(7, 2_000_000_000, 3_400_000_000))
+check("and keeps counting, also when the menu is opened again", titles(menu).first == "-Receiving from MacBook: 2 of 3.4 GB" && built().first == titles(menu).first && titles(menu).count == quiet.count + 1, "\(titles(menu))")
+whole.handle(report(8, 5_000_000, 0))
+whole.handle(["event": "receiving_ended", "id": 7, "from": "MacBook", "problem": NSNull()])
+check("each one leaves when it's done", titles(menu) == ["-Receiving from MacBook: 5 MB"] + quiet, "\(titles(menu))")
+whole.handle(["event": "ready"])
+check("and nothing stays behind if the helper restarts", titles(menu) == quiet && !menu.items[0].isSeparatorItem, "\(titles(menu))")
+let moves = Moves(); var labels: [String] = []; moves.onChange = { labels.append(moves.label) }
+let up = moves.start("Sending to MBP 2025"), down = moves.start("Pasting from Mac mini")
+func step(_ m: Moves.One, _ bytes: Int64, _ total: Int64) { moves.update(m, report(0, bytes, total)) }
+step(up, 50, 1000); step(down, 700, 1000)
+moves.update(up, fromCore(["event": "sent", "bytes": 1000])) // The last answer has no total, so it changes nothing.
+moves.end(down); step(up, 1200, 1000); step(up, .max, .max); moves.end(up)
+check("the percentage beside the icon covers everything moving", labels == ["", "", " \u{2007}5%", " 37%", " \u{2007}5%", " 100%", " 100%", ""], "\(labels)")
+let unsure = Moves(); unsure.update(unsure.start("x"), report(0, 12_000_000, 0))
+check("an older copy that doesn't say the total still shows how much", unsure.label == " 12 MB" && Moves.amount(900_000_000, of: 3_400_000_000) == "900 MB of 3.4 GB", unsure.label)
+let needy = ["Allow Local Network…", "Enable One-Step Paste…", "Allow Pasting From Here…"], marked = menu.items.filter { $0.image != nil && $0.title != "Quit" }.map(\.title) // macOS gives Quit its own icon.
+check("a raised hand marks what needs a macOS permission, and nothing else", marked == menu.items.map(\.title).filter(needy.contains) && marked.first == needy[0], "\(marked)")
 let make = menu.items.compactMap(\.submenu).flatMap(\.items).first { $0.title == "Make Active" }!
 NSApp.sendAction(make.action!, to: make.target, from: make)
 check("making it active moves the checkmark and the actions", built().contains("-Paste") && built().contains("✓Windows PC   Blocked by macOS") && under("MacBook").first == "Paste", "\(built())")
@@ -226,7 +256,6 @@ icon.moving = false
 check("and stops when that's done", icon.look == .paired)
 icon.burst(0.2); let burst = icon.look; wait(1) { icon.look == .paired }
 check("an arrival streams for a moment", burst != .paired && icon.look == .paired)
-check("the label beside it names the computer, but stays short", MenuIcon.label("MBP 2025", bytes: 12_000_000) == " MBP 2025 · 12 MB" && MenuIcon.label(String(repeating: "x", count: 40)).count == 19, MenuIcon.label("MBP 2025", bytes: 12_000_000))
 icon.problem = true
 check("a problem shows", icon.look == .problem)
 let every: [MenuIcon.Look] = [.alone, .paired, .moving(2), .moving(5), .problem]
@@ -240,6 +269,9 @@ check("quitting the app stops its helper", gone)
 
 // Pictures
 save(Tiles.stack(["Mac mini", "Neo's Windows PC in the office"]) { _, _ in }, "tiles", dark: false)
+let lines = NSStackView(views: (list.all.map(list.title) + apart.all.map(apart.title)).map { NSTextField(labelWithAttributedString: $0) })
+lines.orientation = .vertical; lines.alignment = .leading; lines.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10); lines.frame = NSRect(origin: .zero, size: lines.fittingSize)
+save(lines, "menu-computers", dark: false)
 save(ToastView(title: "Quarterly report final version 3.pdf", detail: "From MacBook. Drag it out, or click to see it.", files: [URL(fileURLWithPath: image)], symbol: ""), "toast", dark: false)
 save(ToastView(title: "Didn't send", detail: "can't reach MacBook: not found on this network", files: [], symbol: "exclamationmark.triangle"), "toast-error", dark: true)
 let writing = PastePane(); writing.names = { ["MacBook"] }; writing.refresh(selected: nil); writing.panel.alphaValue = 0

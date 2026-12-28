@@ -224,6 +224,7 @@ try:
         check("an eavesdropper sees no content, names or keys", len(wire) > 3000 and not any(x in wire for x in [b"FIND-ME", b"marker-name", b"mini", b"book", *keys]), f"{len(wire)} bytes captured")
         big = src / "big.bin"; big.write_bytes(os.urandom(5_000_000)); before = tree(b.inbox); flip["on"] = True; through()
         r = a.json("send", big); time.sleep(0.3)
+        check("the app hears that it didn't finish", any(e["event"] == "receiving_ended" and e["problem"] for e in b.events), str(b.events[-1]))
         check("a tampered transfer is thrown away", r["event"] == "error" and not flip["on"] and tree(b.inbox) == before, r.get("message"))
 
     if PART in ("ssh", "speed"):
@@ -262,8 +263,12 @@ try:
             blk = os.urandom(1 << 20)
             for _ in range(300): fh.write(blk)
         for via in ("lan", "ssh"):
-            r = c.json("send", huge, "--via", via, env=ssh)
+            out = [json.loads(l) for l in c.run("send", huge, "--via", via, "--json", env=ssh).stdout.splitlines()]; r = out[-1]
+            steps = [(e["bytes"], e["total"], e["name"]) for e in out if e["event"] == "progress"]
+            check(f"the sender can follow it over {via}", steps and steps == sorted(steps) and all(0 < n < t == 300 << 20 and w == "huge.bin" for n, t, w in steps), f"{len(steps)} reports")
             check(f"300 MB over {via}", r.get("bytes") == 300 << 20, f"{(300 << 20) / 1e6 / (r['ms'] / 1000):.0f} MB/s" if "ms" in r else str(r)[:160])
+        steps = [(e["bytes"], e["total"], e["name"]) for e in b.events if e["event"] == "receiving"]
+        check("the receiving app can follow it too", steps and all(0 < n < t == 300 << 20 and w == "huge.bin" for n, t, w in steps), f"{len(steps)} reports")
     if PART == "many":
         many = T / "many"; many.mkdir()
         for i in range(5000): (many / f"{i}.txt").write_text(str(i))

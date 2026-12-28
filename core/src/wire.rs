@@ -28,8 +28,21 @@ pub enum Msg {
     Paired { name: String, key: String },
     /// From this computer's own SSH helper to its running app.
     Landed { from: String, paths: Vec<PathBuf> },
-    Dir { path: String },
-    File { path: String, size: u64, exec: bool, mtime: Option<u64> },
+    /// The first item also says how many bytes are coming in total, so both ends can show how far along it is.
+    /// Older copies leave `total` out and ignore it.
+    Dir {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total: Option<u64>,
+    },
+    File {
+        path: String,
+        size: u64,
+        exec: bool,
+        mtime: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total: Option<u64>,
+    },
     Text { size: u64 },
     End { files: u64, bytes: u64 },
     Done { names: Vec<String> },
@@ -67,10 +80,23 @@ pub enum Payload {
     Text(String),
 }
 
+/// How far along a transfer is.
+pub struct Progress<'a> {
+    pub bytes: u64,
+    /// 0 when the other copy is too old to say.
+    pub total: u64,
+    /// The first file or folder's name.
+    pub name: &'a str,
+}
+
 #[derive(Default, Debug)]
 pub struct Sent {
     pub files: u64,
     pub bytes: u64,
+    total: u64,
+    /// Whether the other side has been told the total yet.
+    told: bool,
+    name: String,
     /// Links and special files, which aren't sent. Reported so nothing goes missing silently.
     pub skipped: Vec<PathBuf>,
 }
@@ -79,10 +105,30 @@ fn is_junk(name: &str) -> bool {
     matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini") || name.starts_with("._")
 }
 
-pub fn send_payload(c: &mut (impl Conn + ?Sized), p: &Payload, progress: &mut dyn FnMut(u64)) -> Result<Sent> {
+impl Sent {
+    fn announce(&mut self) -> Option<u64> {
+        (!std::mem::replace(&mut self.told, true)).then_some(self.total)
+    }
+}
+
+/// How many bytes there are to send. Only a guide, so anything unreadable is left for the sending to report.
+fn measure(p: &Path) -> u64 {
+    match fs::symlink_metadata(p) {
+        Ok(m) if m.is_file() => m.len(),
+        Ok(m) if m.is_dir() => fs::read_dir(p).map_or(0, |all| {
+            let wanted = all.flatten().filter(|e| !e.file_name().to_str().is_some_and(is_junk));
+            wanted.fold(0, |sum: u64, e| sum.saturating_add(measure(&e.path())))
+        }),
+        _ => 0,
+    }
+}
+
+pub fn send_payload(c: &mut (impl Conn + ?Sized), p: &Payload, progress: &mut dyn FnMut(Progress)) -> Result<Sent> {
     let mut sent = Sent::default();
     match p {
         Payload::Files(paths) => {
+            let full = |p: &PathBuf| fs::canonicalize(p).map_or(0, |p| measure(&p));
+            sent.total = paths.iter().fold(0, |sum: u64, p| sum.saturating_add(full(p)));
             for path in paths {
                 let full = fs::canonicalize(path).with_context(|| format!("can't open {}", path.display()))?;
                 let name = full
@@ -90,11 +136,14 @@ pub fn send_payload(c: &mut (impl Conn + ?Sized), p: &Payload, progress: &mut dy
                     .and_then(|n| n.to_str())
                     .ok_or_else(|| anyhow!("can't send {}", path.display()))?
                     .to_string();
+                if sent.name.is_empty() {
+                    sent.name = name.clone();
+                }
                 send_tree(c, &full, &name, &mut sent, progress)?;
             }
         }
         Payload::Note { name, text } => {
-            send(c, &Msg::File { path: name.clone(), size: text.len() as u64, exec: false, mtime: None })?;
+            send(c, &Msg::File { path: name.clone(), size: text.len() as u64, exec: false, mtime: None, total: None })?;
             c.write_all(text.as_bytes())?;
             sent.files = 1;
             sent.bytes = text.len() as u64;
@@ -117,11 +166,11 @@ fn send_tree(
     full: &Path,
     rel: &str,
     sent: &mut Sent,
-    progress: &mut dyn FnMut(u64),
+    progress: &mut dyn FnMut(Progress),
 ) -> Result<()> {
     let meta = fs::symlink_metadata(full)?;
     if meta.is_dir() {
-        send(c, &Msg::Dir { path: rel.to_string() })?;
+        send(c, &Msg::Dir { path: rel.to_string(), total: sent.announce() })?;
         let mut entries = fs::read_dir(full)
             .with_context(|| format!("can't read {}", full.display()))?
             .collect::<std::io::Result<Vec<_>>>()?;
@@ -145,7 +194,7 @@ fn send_tree(
         #[cfg(not(unix))]
         let exec = false;
         let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs());
-        send(c, &Msg::File { path: rel.to_string(), size, exec, mtime })?;
+        send(c, &Msg::File { path: rel.to_string(), size, exec, mtime, total: sent.announce() })?;
         let mut left = size;
         let mut buf = vec![0u8; CHUNK.min(size.max(1) as usize)];
         while left > 0 {
@@ -157,7 +206,7 @@ fn send_tree(
             c.write_all(&buf[..n])?;
             left -= n as u64;
             sent.bytes += n as u64;
-            progress(sent.bytes);
+            progress(Progress { bytes: sent.bytes, total: sent.total, name: &sent.name });
         }
         sent.files += 1;
     } else {
@@ -231,19 +280,22 @@ impl Drop for Staging {
 pub fn receive_payload(
     c: &mut (impl Conn + ?Sized),
     dest: &Path,
-    progress: &mut dyn FnMut(u64),
+    progress: &mut dyn FnMut(Progress),
 ) -> Result<Received> {
     let mut got = Received::default();
     let mut staging: Option<Staging> = None;
     let mut top: Vec<String> = vec![];
+    let mut expected = 0;
     let mut buf = vec![0u8; CHUNK];
     loop {
         match recv::<Msg>(c)? {
-            Msg::Dir { path } => {
+            Msg::Dir { path, total } => {
+                expected = total.unwrap_or(expected);
                 let target = place(&mut staging, &mut top, dest, &path)?;
                 fs::create_dir_all(target)?;
             }
-            Msg::File { path, size, exec, mtime } => {
+            Msg::File { path, size, exec, mtime, total } => {
+                expected = total.unwrap_or(expected);
                 let target = place(&mut staging, &mut top, dest, &path)?;
                 let parent = target.parent().unwrap();
                 fs::create_dir_all(parent)?;
@@ -266,7 +318,7 @@ pub fn receive_payload(
                     f.write_all(&buf[..want])?;
                     left -= want as u64;
                     got.bytes += want as u64;
-                    progress(got.bytes);
+                    progress(Progress { bytes: got.bytes, total: expected, name: &top[0] });
                 }
                 if let Some(s) = mtime {
                     if let Some(t) = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(s)) {
@@ -353,10 +405,34 @@ mod tests {
     }
 
     #[test]
+    fn both_ends_know_the_total() {
+        let root = std::env::temp_dir().join(format!("fwoop-total-{}", std::process::id()));
+        let (src, dest) = (root.join("Trip"), root.join("dest"));
+        fs::create_dir_all(src.join("deep")).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(src.join("a"), [1; 300]).unwrap();
+        fs::write(src.join("deep/b"), [2; 700]).unwrap();
+        fs::write(src.join(".DS_Store"), [3; 50]).unwrap();
+        fs::write(root.join("c"), [4; 24]).unwrap();
+        let mut wire = std::io::Cursor::new(vec![]);
+        let (mut out, mut back) = (vec![], vec![]);
+        let all = Payload::Files(vec![src, root.join("c")]);
+        send_payload(&mut wire, &all, &mut |p| out.push((p.bytes, p.total, p.name.to_string()))).unwrap();
+        wire.set_position(0);
+        receive_payload(&mut wire, &dest, &mut |p| back.push((p.bytes, p.total, p.name.to_string()))).unwrap();
+        let want = [300, 1000, 1024].map(|n| (n, 1024, "Trip".to_string()));
+        assert_eq!((&out[..], &back[..]), (&want[..], &want[..]));
+        fs::remove_dir_all(&root).unwrap();
+        // What an older copy sends has no total, and that's fine.
+        let old = r#"{"t":"file","path":"a","size":1,"exec":false,"mtime":null}"#;
+        assert!(matches!(serde_json::from_str(old).unwrap(), Msg::File { total: None, .. }));
+    }
+
+    #[test]
     fn unfinished_or_unsafe_transfers_leave_nothing() {
         let dest = std::env::temp_dir().join(format!("fwoop-test-{}", std::process::id()));
         fs::create_dir_all(&dest).unwrap();
-        let file = |p: &str, size| Msg::File { path: p.into(), size, exec: false, mtime: None };
+        let file = |p: &str, size| Msg::File { path: p.into(), size, exec: false, mtime: None, total: None };
         let cut = roundtrip(|b| { send(b, &file("a.txt", 10)).unwrap(); b.extend(b"abc") }, &dest);
         assert!(cut.is_err());
         let evil = roundtrip(|b| { send(b, &file("../evil", 0)).unwrap() }, &dest);

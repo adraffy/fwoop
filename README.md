@@ -17,15 +17,15 @@ Sends files, folders and text straight between your own computers, over the loca
 | Do this | Result |
 |---|---|
 | Copy on one Mac, press Control-Option-V on the other | Files land in the Finder folder you're looking at. In other apps, it's pasted where you're typing. |
-| Drag files, drop them on the tile at the screen edge | They arrive in Downloads. Change that with **Change Folder**, and move the tile with **Drop Tiles**. |
+| Drag files to the drop zone at the screen edge | They arrive in Downloads. Change that with **Change Folder**, and move the zone with **Drop Zone**. |
 | Press Control-Option-N | Type or paste a note or picture. It arrives as a file. |
 
 To paste in one step, choose **Enable One-Step Paste** and switch on Fwoop under Accessibility in System Settings.
 Without it, Fwoop puts things on your clipboard and you press Command-V. You also do that if you switch apps
 while it's fetching, or if it takes more than 5 seconds. Each new build needs this switched on again.
 
-The menu lists your paired computers and shows a green dot beside each one it can reach on this network. The one with the
-checkmark is active: the shortcuts use it. To switch, choose **Make Active** under another one.
+The menu lists your paired computers and shows a green dot beside each one it can reach on this network, or **Offline**.
+The one with the checkmark is active: the shortcuts use it. To switch, choose **Make Active** under another one.
 
 The menu bar icon shows how things are:
 
@@ -33,7 +33,7 @@ The menu bar icon shows how things are:
 |---|---|
 | <picture><source media="(prefers-color-scheme: dark)" srcset="mac/Icon/menu/not-paired-dark.png"><img src="mac/Icon/menu/not-paired-light.png" width="32" alt="Striped F"></picture> | No computers paired yet |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="mac/Icon/menu/paired-dark.png"><img src="mac/Icon/menu/paired-light.png" width="32" alt="Solid F"></picture> | Paired and ready |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="mac/Icon/menu/moving-dark.png"><img src="mac/Icon/menu/moving-light.png" width="32" alt="F with moving lines"></picture> | Something is being sent, or just arrived. While sending, the other computer's name is beside it. |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="mac/Icon/menu/moving-dark.png"><img src="mac/Icon/menu/moving-light.png" width="32" alt="F with moving lines"></picture> | Something is being sent or received. Larger transfers show a percentage beside it, and the menu shows the details. |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="mac/Icon/menu/problem-dark.png"><img src="mac/Icon/menu/problem-light.png" width="32" alt="F with an exclamation mark"></picture> | Something's wrong, such as macOS blocking the local network. Point at the icon to see what. |
 
 If macOS is blocking the local network, the menu grays out what can't work and offers **Allow Local Network**.
@@ -57,7 +57,7 @@ be able to log in with a key. Fwoop tries the local network first, then SSH.
 
 ## Layout
 - `core/`: Rust. Pairing, encryption, LAN, SSH and files. Also a command line tool; run `fwoop help`.
-- `mac/`: Swift. Menu bar, shortcuts, tiles, note window and clipboard. It runs the core and swaps JSON lines
+- `mac/`: Swift. Menu bar, shortcuts, drop zone, note window and clipboard. It runs the core and swaps JSON lines
   with it, which is how a Windows app would work too.
 - `tests/run.py` checks the core. `tests/app.sh` checks the Mac app.
 

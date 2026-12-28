@@ -6,7 +6,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     private let core: Core, settings: UserDefaults
     private lazy var computers = Computers(core: core)
     private lazy var pairing = PairWindow(core: core)
-    private let toast = Toast(), tiles = Tiles(), pane = PastePane()
+    private let toast = Toast(), tiles = Tiles(), pane = PastePane(), moves = Moves()
     private var item: NSStatusItem!
     private var icon: MenuIcon!
     private var rows: [String: NSMenuItem] = [:]
@@ -14,7 +14,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     private var inbox: URL?
     private var peers: [String] { computers.names }
     private var problem: String? { didSet { showState() } }
-    private var busy = 0
 
     /// The active computer: the one with the checkmark, which the shortcuts and the top of the menu use.
     /// Only choosing another one changes it, so a shortcut never goes somewhere you don't expect.
@@ -40,13 +39,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
 
         core.onEvent = { [weak self] in self?.handle($0) }
         core.start(name: Host.current().localizedName ?? "Mac")
+        moves.onChange = { [weak self] in self?.movesChanged() }
         computers.onChange = { [weak self] in self?.computersChanged(list: $0) }
         computers.refresh { [weak self] in
             self?.refreshInbox()
             self?.computers.check() // Finds out early if macOS is blocking the network.
         }
         pairing.onPaired = { [weak self] name in
-            self?.toast.show("Paired with \(name)", "Drag a file and drop it on the tile that appears.", symbol: "link")
+            self?.toast.show("Paired with \(name)", "Drag a file, and a drop zone appears at the edge of your screen.", symbol: "link")
             // Ask about Downloads now, while you're here, not when the first file arrives.
             self?.computers.refresh { self?.refreshInbox() }
         }
@@ -75,10 +75,20 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         core.stop()
     }
 
-    private func handle(_ e: JSON) {
+    func handle(_ e: JSON) {
         let from = e["from"] as? String ?? "Another computer"
         switch e["event"] as? String {
-        case "ready": problem = nil
+        case "ready":
+            problem = nil
+            moves.endArriving()
+        case "receiving":
+            guard let id = e["id"] as? Int else { return }
+            moves.update(moves.arriving(id) ?? moves.start("Receiving from \(from)", id: id), e)
+        case "receiving_ended":
+            // Something small never showed up here, so there's nothing to take away.
+            guard let id = e["id"] as? Int, let move = moves.arriving(id) else { return }
+            moves.end(move)
+            if let why = e["problem"] as? String { toast.show("Didn't arrive", "From \(from): \(why)", symbol: "exclamationmark.triangle") }
         case "problem": problem = e["message"] as? String
         case "clipboard_wanted":
             guard let id = e["id"] else { return }
@@ -129,21 +139,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
 
     // MARK: Moving things
 
-    private func started(with name: String) {
-        busy += 1
-        icon.moving = true
-        item.button?.title = MenuIcon.label(name)
-    }
-    private func progress(_ e: JSON, with name: String) {
-        guard e["event"] as? String == "progress", let b = e["bytes"] as? Int64 else { return }
-        item.button?.title = MenuIcon.label(name, bytes: b)
-    }
-    private func finished() {
-        busy -= 1
-        guard busy == 0 else { return }
-        item.button?.title = ""
-        icon.burst(0.6) // So even a tiny file gets its moment.
-        icon.moving = false
+    private func movesChanged() {
+        guard let icon else { return }
+        item.button?.title = moves.label
+        let moving = !moves.all.isEmpty
+        guard moving != icon.moving else { return }
+        if !moving { icon.burst(0.6) } // So even a tiny file gets its moment.
+        icon.moving = moving
     }
 
     private func send(_ files: [String], to name: String, failed: @escaping () -> Void = {}) {
@@ -151,9 +153,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     }
 
     private func transfer(_ args: [String], input: String? = nil, to name: String, failed: @escaping () -> Void = {}) {
-        started(with: name)
-        core.run(args, input: input, event: { [weak self] in self?.progress($0, with: name) }) { [weak self] r in
-            self?.finished()
+        let move = moves.start("Sending to \(name)")
+        core.run(args, input: input, event: { [weak self] in self?.moves.update(move, $0) }) { [weak self] r in
+            self?.moves.end(move)
             switch r {
             case .success(let j):
                 let skipped = (j["skipped"] as? [String])?.count ?? 0
@@ -172,10 +174,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         let start = AutoPaste.Start(), folder = finderFolder()
         let landing = folder ?? FileManager.default.temporaryDirectory.appendingPathComponent("Fwoop-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: landing, withIntermediateDirectories: true)
-        started(with: name)
-        core.run(["paste", "--from", name, landing.path], event: { [weak self] in self?.progress($0, with: name) }) { [weak self] r in
+        let move = moves.start("Pasting from \(name)")
+        core.run(["paste", "--from", name, landing.path], event: { [weak self] in self?.moves.update(move, $0) }) { [weak self] r in
             guard let self else { return }
-            self.finished()
+            self.moves.end(move)
             switch r {
             case .success(let j):
                 if let text = j["text"] as? String {
@@ -245,6 +247,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             i.representedObject = value
             (m ?? menu).addItem(i)
         }
+        /// Something that needs a macOS permission, marked with the raised hand System Settings uses for privacy.
+        func addPermission(_ title: String, _ action: Selector) {
+            add(title, action)
+            menu.items.last?.image = NSImage(systemSymbolName: "hand.raised", accessibilityDescription: "Needs a macOS permission")
+        }
         /// What you can do with a computer. The active one's are at the top, with the shortcuts. The checkmark,
         /// or the submenu they're in, says which computer they're for.
         func addActions(_ name: String, to m: NSMenu? = nil) {
@@ -253,8 +260,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             add("Write…", #selector(writeTo(_:)), key: first ? "n" : "", mods: first ? [.control, .option] : [], value: name, to: m)
             add("Send Files…", #selector(chooseFiles(_:)), value: name, to: m)
         }
+        moves.add(to: menu)
         if let problem { add(problem, nil); menu.addItem(.separator()) }
-        if menuBlocked { add("Allow Local Network…", #selector(allowNetwork)); menu.addItem(.separator()) }
+        if menuBlocked { addPermission("Allow Local Network…", #selector(allowNetwork)); menu.addItem(.separator()) }
         if let active {
             addActions(active)
             menu.addItem(.separator())
@@ -277,12 +285,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         }
         add("Pair…", #selector(pairComputer))
         menu.addItem(.separator())
-        if !peers.isEmpty, !AutoPaste.allowed { add("Enable One-Step Paste…", #selector(allowAutoPaste)) }
-        if !Clipboard.allowed { add("Allow Pasting From Here…", #selector(allowClipboard)) }
+        if !peers.isEmpty, !AutoPaste.allowed { addPermission("Enable One-Step Paste…", #selector(allowAutoPaste)) }
+        if !Clipboard.allowed { addPermission("Allow Pasting From Here…", #selector(allowClipboard)) }
         add("Show Files", #selector(openInbox))
         add("Change Folder…", #selector(chooseInbox))
         if !peers.isEmpty {
-            let i = NSMenuItem(title: "Drop Tiles", action: nil, keyEquivalent: ""), sub = NSMenu()
+            let i = NSMenuItem(title: "Drop Zone", action: nil, keyEquivalent: ""), sub = NSMenu()
             for e in Tiles.Edge.allCases {
                 add(e.rawValue.capitalized, #selector(moveTiles(_:)), value: e.rawValue, to: sub)
                 sub.items.last?.state = e == tiles.edge ? .on : .off
