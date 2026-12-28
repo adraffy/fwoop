@@ -170,6 +170,8 @@ pub fn run(home: Home, attached: bool) -> Result<()> {
     std::fs::write(home.dir.join("port"), port.to_string())?;
     let app = Arc::new(App { attached, waiting: Default::default(), arriving: Default::default(), pasting: Default::default(), next: AtomicU64::new(1) });
 
+    #[cfg(unix)]
+    let _ = home.leave_link();
     // Clears out what's left of transfers nobody carried on with, now and a few times a day.
     let h = home.clone();
     std::thread::spawn(move || loop {

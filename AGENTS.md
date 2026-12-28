@@ -108,6 +108,8 @@ Run all of these after changing `core/`. Everything works with Apple's command l
   answers, but its connections fail with "no route to host".
 - The app can't see what other copies of the program do. After changing the paired list, call `serve::tell_app` with
   `PeersChanged`, or the icon and menu stay out of date.
+- An SSH login finds Fwoop through `~/.fwoop/fwoop`, a link the helper refreshes each time it starts. Don't make SSH depend
+  on the command line tool or on the app being in Applications.
 - When files arrive over SSH, the app there only hears once they're all in, so it can't show progress.
 - One computer can answer a search from several addresses. Try a pairing code once per computer, not per address.
 - The Accessibility permission belongs to one exact build. After a rebuild its switch still looks on but does nothing,

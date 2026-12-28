@@ -71,7 +71,7 @@ With more than one computer paired, add `--to NAME` or `--from NAME`. Run `fwoop
 to let Terminal use the local network the first time.
 
 ## SSH
-Choose **Pair > Pair through SSH instead** and enter `user@host`. Fwoop must be installed there, and you must
+Choose **Pair > Pair through SSH instead** and enter `user@host`. Open Fwoop there at least once first. You must
 be able to log in with a key. Fwoop tries the local network first, then SSH.
 
 ## Security

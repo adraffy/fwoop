@@ -172,7 +172,7 @@ final class PairWindow: NSObject, NSWindowDelegate {
         prompt.stringValue = ssh ? "Or pair through SSH" : "Or enter the code it's showing"
         field.placeholderString = ssh ? "user@host" : "7K2QF-M9XRD"
         sshButton.title = ssh ? "Enter a code instead" : "Pair through SSH instead"
-        sshButton.toolTip = "For a computer you can already log in to with an SSH key. Fwoop must be installed there."
+        sshButton.toolTip = "For a computer you can already log in to with an SSH key. Fwoop must have been opened there."
     }
 
     // MARK: Results

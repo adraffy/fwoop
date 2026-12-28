@@ -329,6 +329,24 @@ try:
         check("and so does a paste", cut and r["event"] == "pasted" and r["reused"] > 30_000_000 and same(here / "film.mov") and sum(e["event"] == "clipboard_wanted" for e in b.events) == 1, str(r)[:200])
         r = c.json("send", src / "one.txt", env=ssh)
         check("the same pairing also works over LAN", r.get("via") == "LAN", str(r)[:160])
+        # A Mac with the app in an odd place and no fwoop command. This stand-in for ssh runs the command here, with a bare
+        # PATH and HOME in this test's folder, so your real settings are safe.
+        far = T / "far home"; far.mkdir(); odd = T / "Odd Place/Fwoop.app/Contents/Helpers"; odd.mkdir(parents=True); shutil.copy2(BIN, odd / "fwoop")
+        env = {k: v for k, v in os.environ.items() if k != "FWOOP_HOME"} | {"HOME": str(far), "PATH": "/usr/bin:/bin", "FWOOP_PORT": str(free_port()), "FWOOP_FIND_PORT": str(free_port())}
+        script = T / "bare-ssh"; script.write_text("#!/usr/bin/env python3\nimport os, sys\n" + f"os.execve('/bin/sh', ['sh', '-c', sys.argv[-1]], {env!r})\n"); script.chmod(0o755)
+        link = far / ".fwoop/fwoop"; bare = {"FWOOP_SSH": str(script)}; seeker = Computer("seeker")
+        app = subprocess.Popen([odd / "fwoop", "serve", "--app", "--name", "far"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True); procs.append(app)
+        app.stdout.readline(); r = seeker.json("pair", "--ssh", "me@far", env=bare)
+        check("SSH finds the app wherever it is, without the fwoop command", r == {"event": "paired", "name": "far"} and os.readlink(link) == str((odd / "fwoop").resolve()), str(r))
+        app.stdin.close(); app.wait(5); moved = T / "Moved/Fwoop.app/Contents/Helpers"; moved.mkdir(parents=True); (odd / "fwoop").rename(moved / "fwoop")
+        app = subprocess.Popen([moved / "fwoop", "serve", "--app"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True); procs.append(app); app.stdout.readline()
+        r = seeker.json("send", src / "one.txt", "--via", "ssh", env=bare)
+        check("and again after the app moves", r["event"] == "sent" and os.readlink(link) == str((moved / "fwoop").resolve()), str(r)[:200])
+        app.stdin.close(); app.wait(5)
+        if not any(os.access(p, os.X_OK) for p in ("/opt/homebrew/bin/fwoop", "/usr/local/bin/fwoop", "/Applications/Fwoop.app/Contents/Helpers/fwoop")):
+            link.unlink(); r = seeker.json("peers", "--check", "--via", "ssh", env=bare)["peers"][0]
+            check("if it was never opened there, it says to open it", "Open the Fwoop app" in r["why"], r["why"])
+
         d = Computer("travel"); r = d.json("pair", "--ssh", "book-ssh", "--ssh-command", remote, env=ssh)
         check("the app hears when a computer pairs with it through SSH", r["event"] == "paired" and wait(lambda: {"event": "peers", "added": "travel"} in b.events), str(r))
         b.run("forget", "travel"); check("and when one is forgotten", wait(lambda: {"event": "peers", "added": None} in b.events))

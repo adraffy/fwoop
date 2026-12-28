@@ -96,6 +96,19 @@ impl Home {
         Ok(Home { dir })
     }
 
+    /// Leaves a link to this program where an SSH login can find it, since the app can be in any folder.
+    #[cfg(unix)]
+    pub fn leave_link(&self) -> Result<()> {
+        let (me, link) = (std::env::current_exe()?.canonicalize()?, self.dir.join("fwoop"));
+        if fs::read_link(&link).ok().as_ref() != Some(&me) {
+            let new = self.dir.join(format!("fwoop.tmp{}", std::process::id()));
+            let _ = fs::remove_file(&new);
+            std::os::unix::fs::symlink(&me, &new)?;
+            fs::rename(&new, &link)?; // In one step, so there's always one to find.
+        }
+        Ok(())
+    }
+
     /// Runs `f` while holding a lock, so the app and the command line can't overwrite each other.
     fn locked<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
         let lock = fs::OpenOptions::new()
