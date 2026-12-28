@@ -2,14 +2,20 @@
 # Builds mac/build/Fwoop.app. Needs Rust and Apple's command line tools.
 set -e
 cd "$(dirname "$0")"
-(cd ../core && cargo build --release --quiet)
+# The one version number for every platform.
+V=$(sed -n 's/^version = "\(.*\)"/\1/p' ../core/Cargo.toml | head -1)
+# Keeps this Mac's folder names out of the program. Set this way because RUSTFLAGS would turn off the hardware encryption
+# that core/.cargo/config.toml turns on.
+(cd ../core && cargo build --release --quiet --config "target.'cfg(all())'.rustflags=['--remap-path-prefix=$HOME=~']")
 # Built beside the old one and swapped in at the end, so a copy that's running isn't pulled apart.
-N=build/new/Fwoop.app A=build/new/Fwoop.app/Contents
-rm -rf build/new && mkdir -p $A/MacOS $A/Helpers $A/Resources
+B=${FWOOP_BUILD:-build}
+N=$B/new/Fwoop.app A=$B/new/Fwoop.app/Contents
+rm -rf $B/new && mkdir -p $A/MacOS $A/Helpers $A/Resources
 cp ../core/target/release/fwoop $A/Helpers/fwoop
 cp Icon/AppIcon.icns Sounds/send.wav Sounds/receive.wav $A/Resources/
+../core/licenses.py > $A/Resources/Licenses.txt
 swiftc -O -swift-version 5 -target "$(uname -m)-apple-macosx13.0" Sources/*.swift -o $A/MacOS/FwoopApp
-cat > $A/Info.plist <<'P'
+cat > $A/Info.plist <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -18,8 +24,8 @@ cat > $A/Info.plist <<'P'
 <key>CFBundleExecutable</key><string>FwoopApp</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$V</string>
+<key>CFBundleVersion</key><string>$V</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSUIElement</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>Fwoop connects straight to your other computers on this network.</string>
@@ -32,5 +38,5 @@ P
 # Signed for this Mac only. Sharing it widely would need an Apple developer account.
 codesign --force --sign - $A/Helpers/fwoop
 codesign --force --sign - $N
-rm -rf build/Fwoop.app && mv $N build/Fwoop.app && rmdir build/new
-echo "Built $(pwd)/build/Fwoop.app"
+rm -rf $B/Fwoop.app && mv $N $B/Fwoop.app && rmdir $B/new
+echo "Built $(pwd)/$B/Fwoop.app"

@@ -41,6 +41,15 @@ tests/app.sh some/folder         # also saves pictures of its windows
 ```
 Run all of these after changing `core/`. Everything works with Apple's command line tools; Xcode isn't needed.
 
+## Versions and releases
+- `version` in `core/Cargo.toml` is the only version number, for every platform. `mac/build.sh` puts it in the app, and
+  `fwoop version` prints it. Releases are tagged `v` and that number, with one download per platform.
+- Whether two computers can talk is separate: that's `VERSION` in `wire.rs`, which only changes when the messages do.
+- To release: raise the version, run every test, commit and push, run `mac/release.sh`, then make a GitHub release with
+  its zip. Only when the owner asks. Never replace the files of a published release; raise the version instead.
+- Use `mac/build.sh` or `mac/release.sh` for anything given out. A plain `cargo build` leaves this Mac's folder names in
+  the program. `core/licenses.py` collects the libraries' license notices, which have to go with every copy.
+
 ## Design rules
 - **The core has no clipboard, hotkey or window code.** The native app owns those. `fwoop serve --app` and the
   app swap JSON lines over stdin and stdout, so a Windows app can use the same core. Guard any

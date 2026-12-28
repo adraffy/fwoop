@@ -5,7 +5,7 @@ only listens on 127.0.0.1, so your Mac's own settings and SSH keys aren't touche
 
 Runs every part at once, then the speed check alone so its numbers are fair.
 Usage: run.py [pair|lan|ssh|many|speed]"""
-import getpass, hashlib, json, os, pathlib, select, shutil, socket, subprocess, sys, tempfile, threading, time
+import getpass, hashlib, json, os, pathlib, re, select, shutil, socket, subprocess, sys, tempfile, threading, time
 
 BIN = str(pathlib.Path(__file__).resolve().parent.parent / "core/target/release/fwoop")
 PARTS = ["pair", "lan", "ssh", "many"]
@@ -91,8 +91,10 @@ try:
         p.wait(5)
         check("both sides remember each other", b.json("peers")["peers"][0]["name"] == "mini" and a.json("peers")["peers"][0]["name"] == "book")
         dead = subprocess.Popen([BIN, "pair", "--json", real], env=b.env, stdout=subprocess.PIPE, text=True) # Finishes later; it looks for a while.
-        lone = T / "lone"; subprocess.run([BIN, "help"], env={**os.environ, "FWOOP_HOME": str(lone)}, capture_output=True)
-        check("asking for help leaves nothing behind", not lone.exists())
+        lone = T / "lone"; ask = lambda w: subprocess.run([BIN, w], env={**os.environ, "FWOOP_HOME": str(lone)}, capture_output=True, text=True).stdout
+        toml = (pathlib.Path(BIN).parents[2] / "Cargo.toml").read_text(); v = re.search(r'^version = "(.*)"', toml, re.M)[1]
+        check("it says its version", ask("version") == ask("--version") == f"fwoop {v}\n", ask("version").strip())
+        check("asking for help or the version leaves nothing behind", "fwoop pair" in ask("help") and not lone.exists())
         check("keys are private files", oct((a.home / "identity.json").stat().st_mode & 0o777) == "0o600" and oct(a.home.stat().st_mode & 0o777) == "0o700")
 
     if PART in ("lan", "many"):

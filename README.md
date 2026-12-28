@@ -7,10 +7,10 @@ Sends files, folders and text straight between your own computers, over the loca
 <img src="mac/Icon/tour.png" alt="Four things Fwoop does. Copy on one Mac, then press Control-Option-V to paste on another. Drag a folder to the drop zone at the screen edge. Write a note that arrives as a file or on the other clipboard. See a transfer's percentage in the menu bar, with details in the menu.">
 
 ## Install on two Macs
-1. Run `mac/build.sh`, which makes `mac/build/Fwoop.app`. It needs [Rust](https://rustup.rs) and Apple's command line
-   tools (`xcode-select --install`). The app only runs on Macs with the same kind of chip as the one that built it.
-2. Move `Fwoop.app` to `/Applications` on each Mac. It isn't from a registered developer, so the second
-   Mac blocks it at first: open it once, then choose Open Anyway in System Settings > Privacy & Security.
+1. Download the zip from [the latest release](https://github.com/adraffy/fwoop/releases/latest) and open it. It's for
+   Macs with Apple silicon and macOS 13 or later. For an Intel Mac, [build it yourself](#build-it-yourself).
+2. Move `Fwoop.app` to `/Applications` on each Mac before opening it. It isn't from a registered developer, so macOS
+   blocks it at first: open it once, then choose Open Anyway in System Settings > Privacy & Security.
 3. Click the F in the menu bar and choose **Pair** on both. Type or paste the code from one
    into the other. The window says what it's waiting for and closes itself once they're paired.
 4. On both, choose **Allow Pasting From Here** and allow Fwoop.
@@ -84,6 +84,10 @@ be able to log in with a key. Fwoop tries the local network first, then SSH.
 - Paired computers can read your clipboard and send you files without asking. Only pair your own.
 - When a paired computer sends something, it learns which of those files are already in your folder for received files.
 - Nobody has independently reviewed this code.
+
+## Build it yourself
+Run `mac/build.sh`, which makes `mac/build/Fwoop.app`. It needs [Rust](https://rustup.rs) and Apple's command line
+tools (`xcode-select --install`). The app only runs on Macs with the same kind of chip as the one that built it.
 
 ## Layout
 - `core/`: Rust. Pairing, encryption, LAN, SSH and files. Also a command line tool; run `fwoop help`.

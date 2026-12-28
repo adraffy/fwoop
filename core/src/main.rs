@@ -35,6 +35,7 @@ const HELP: &str = "fwoop: send files, folders and text straight to your other c
   fwoop name [NEW NAME]            show or change this computer's name
   fwoop folder [FOLDER]            show or change where received files go
   fwoop replace [on|off]           whether a new file replaces one with the same name (it goes to the Trash)
+  fwoop version                    show which version this is
   fwoop serve                      keep running so other computers can reach this one
 
 Options for send and paste:
@@ -78,6 +79,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args> {
             "--ssh" => a.ssh = Some(value()?),
             "--ssh-command" => a.ssh_command = Some(value()?),
             "--" => a.words.extend(it.by_ref()),
+            "-V" | "--version" => a.words.insert(0, "version".into()),
             "-h" | "--help" => a.words.insert(0, "help".into()),
             _ if w.starts_with('-') && w.len() > 1 => bail!("unknown option {w}"),
             _ => a.words.push(w),
@@ -378,10 +380,17 @@ fn peers(home: &Home, a: &Args) -> Result<()> {
 
 fn run() -> Result<()> {
     let a = parse(std::env::args().skip(1))?;
-    // Asking for help shouldn't leave a settings folder behind.
-    if matches!(a.words.first().map(String::as_str), None | Some("help")) {
-        print!("{HELP}");
-        return Ok(());
+    // Asking for help or the version shouldn't leave a settings folder behind.
+    match a.words.first().map(String::as_str) {
+        None | Some("help") => {
+            print!("{HELP}");
+            return Ok(());
+        }
+        Some("version") => {
+            println!("fwoop {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        _ => {}
     }
     let home = Home::open()?;
     match a.words.first().map(String::as_str) {
