@@ -1,7 +1,8 @@
 //! The part that stays running. With `--app` it speaks JSON lines to the native app,
 //! which owns everything tied to one system: the clipboard, hotkeys and windows.
 use crate::config::{Home, Peer};
-use crate::wire::{self, Conn, Msg, Payload, Progress};
+use crate::receive::{receive, Received, Target};
+use crate::wire::{self, Conn, Lost, Msg, Payload, Progress, VERSION};
 use crate::{lan, secure};
 use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
@@ -30,6 +31,10 @@ struct Clip {
 pub struct App {
     attached: bool,
     waiting: Mutex<HashMap<u64, mpsc::Sender<Clip>>>,
+    /// What's arriving, by transfer: the app's number for it, and how many connections it has taken so far.
+    arriving: Mutex<HashMap<String, (u64, u64)>>,
+    /// What each computer was in the middle of pasting, so it can carry on without asking for the clipboard again.
+    pasting: Mutex<HashMap<(String, String), (Instant, Vec<PathBuf>)>>,
     next: AtomicU64,
 }
 
@@ -39,16 +44,75 @@ pub fn emit(v: Value) {
     let _ = out.flush();
 }
 
+const OFTEN: Duration = Duration::from_millis(200);
+/// How long an interrupted paste can carry on with what it was given.
+const REMEMBER: Duration = Duration::from_secs(300);
+
+/// How long to keep trying to reconnect while nothing gets through. FWOOP_RETRY_SECONDS makes it shorter, for tests.
+pub fn patience() -> Duration {
+    let sooner = std::env::var("FWOOP_RETRY_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(120);
+    Duration::from_secs(sooner.min(120))
+}
+
 /// Reports progress to the app a few times a second. Quick transfers finish before the first report.
-pub fn ticker(on: bool, about: Value) -> impl FnMut(Progress) {
+pub fn ticker(on: bool) -> impl FnMut(Progress) {
     let mut last = Instant::now();
     move |p| {
-        if on && last.elapsed().as_millis() > 200 {
-            let mut e = about.clone();
-            (e["bytes"], e["total"], e["name"]) = (p.bytes.into(), p.total.into(), p.name.into());
-            emit(e);
+        if on && p.checking {
+            emit(json!({"event": "checking"}));
+        } else if on && last.elapsed() > OFTEN {
+            emit(json!({"event": "progress", "bytes": p.bytes, "total": p.total, "name": p.name}));
             last = Instant::now();
         }
+    }
+}
+
+/// Something on its way here, as the app sees it. It stays one thing, however many connections it takes.
+struct Arrival<'a> {
+    app: &'a Arc<App>,
+    from: &'a str,
+    transfer: String,
+    now: Option<(u64, u64)>,
+    last: Instant,
+}
+
+impl Arrival<'_> {
+    fn hear(&mut self, p: Progress) {
+        if self.now.is_none() {
+            self.transfer = p.id.to_string();
+            let fresh = || (self.app.next.fetch_add(1, Ordering::Relaxed), 0);
+            self.now = Some(if p.id.is_empty() { fresh() } else {
+                let mut all = self.app.arriving.lock().unwrap();
+                let a = all.entry(p.id.to_string()).or_insert_with(fresh);
+                a.1 += 1;
+                *a
+            });
+        }
+        if self.app.attached && !p.checking && self.last.elapsed() > OFTEN {
+            let id = self.now.unwrap().0;
+            emit(json!({"event": "receiving", "id": id, "from": self.from, "bytes": p.bytes, "total": p.total, "name": p.name}));
+            self.last = Instant::now();
+        }
+    }
+
+    fn end(self, got: &Result<Received>) {
+        let Some((id, round)) = self.now else { return };
+        let Err(e) = got else { return self.app.arrived(&self.transfer, id, round, self.from, None) };
+        let problem = format!("{e:#}");
+        let Some(lost) = e.downcast_ref::<Lost>().filter(|_| !self.transfer.is_empty()) else {
+            return self.app.arrived(&self.transfer, id, round, self.from, Some(problem));
+        };
+        // The other computer keeps trying for a while, so this isn't a failure yet.
+        if self.app.arriving.lock().unwrap().get(&self.transfer) != Some(&(id, round)) {
+            return;
+        }
+        self.app.say(json!({"event": "receiving_paused", "id": id, "from": self.from}));
+        let problem = if lost.kept { "the connection dropped. Send it again to carry on from there".into() } else { problem };
+        let (app, from) = (self.app.clone(), self.from.to_string());
+        std::thread::spawn(move || {
+            std::thread::sleep(patience() + patience().min(Duration::from_secs(30)));
+            app.arrived(&self.transfer, id, round, &from, Some(problem));
+        });
     }
 }
 
@@ -59,6 +123,24 @@ impl App {
         } else {
             eprintln!("{v}");
         }
+    }
+
+    /// Something finished arriving, or won't. Says nothing if a newer connection is carrying on with it.
+    fn arrived(&self, transfer: &str, id: u64, round: u64, from: &str, problem: Option<String>) {
+        if !transfer.is_empty() {
+            let mut all = self.arriving.lock().unwrap();
+            if all.get(transfer) != Some(&(id, round)) {
+                return;
+            }
+            all.remove(transfer);
+        }
+        self.say(json!({"event": "receiving_ended", "id": id, "from": from, "problem": problem}));
+    }
+
+    /// What a computer was pasting when its connection dropped.
+    fn was_pasting(&self, key: &str, transfer: &str) -> Option<Vec<PathBuf>> {
+        let all = self.pasting.lock().unwrap();
+        all.get(&(key.into(), transfer.into())).filter(|(t, _)| t.elapsed() < REMEMBER).map(|(_, paths)| paths.clone())
     }
 
     fn clipboard(&self, from: &str) -> Result<Payload> {
@@ -86,8 +168,14 @@ pub fn run(home: Home, attached: bool) -> Result<()> {
     let listener = lan::listen(port)?;
     let port = listener.local_addr()?.port();
     std::fs::write(home.dir.join("port"), port.to_string())?;
-    let app = Arc::new(App { attached, waiting: Default::default(), next: AtomicU64::new(1) });
+    let app = Arc::new(App { attached, waiting: Default::default(), arriving: Default::default(), pasting: Default::default(), next: AtomicU64::new(1) });
 
+    // Clears out what's left of transfers nobody carried on with, now and a few times a day.
+    let h = home.clone();
+    std::thread::spawn(move || loop {
+        crate::staging::sweep(&h);
+        std::thread::sleep(Duration::from_secs(6 * 3600));
+    });
     let (h, key) = (home.clone(), id.public.clone());
     std::thread::spawn(move || {
         if let Err(e) = lan::answer_searches(lan::Answer::Peers { home: h, my_key: key }, port, || false) {
@@ -124,7 +212,7 @@ pub fn run(home: Home, attached: bool) -> Result<()> {
     Ok(())
 }
 
-fn serve_one(tcp: TcpStream, home: &Home, app: &App, id: &crate::config::Identity) -> Result<()> {
+fn serve_one(tcp: TcpStream, home: &Home, app: &Arc<App>, id: &crate::config::Identity) -> Result<()> {
     let peers = home.peers()?;
     let known = |k: &str| k == id.public || peers.iter().any(|p| p.key == k);
     let (mut c, key) = secure::accept(tcp, &id.private, known)?;
@@ -137,21 +225,18 @@ fn serve_one(tcp: TcpStream, home: &Home, app: &App, id: &crate::config::Identit
         }
         return Ok(());
     }
-    answer(&mut c, first, home, &from, app)
+    answer(&mut c, first, home, (&from, &key), &id.public, app)
 }
 
-fn answer(c: &mut (impl Conn + ?Sized), first: Msg, home: &Home, from: &str, app: &App) -> Result<()> {
+fn answer(c: &mut (impl Conn + ?Sized), first: Msg, home: &Home, (from, key): (&str, &str), me: &str, app: &Arc<App>) -> Result<()> {
     let result = (|| -> Result<()> {
         match first {
-            Msg::Ping => wire::send(c, &Msg::Pong { name: home.name()? }),
-            Msg::Push => {
-                let id = app.next.fetch_add(1, Ordering::Relaxed);
-                let mut tick = ticker(app.attached, json!({"event": "receiving", "id": id, "from": from}));
-                let got = wire::receive_payload(c, &home.inbox()?, home.settings()?.replace, &mut tick);
-                if app.attached {
-                    let problem = got.as_ref().err().map(|e| format!("{e:#}"));
-                    emit(json!({"event": "receiving_ended", "id": id, "from": from, "problem": problem}));
-                }
+            Msg::Ping => wire::send(c, &Msg::Pong { name: home.name()?, v: VERSION }),
+            Msg::Push { .. } => {
+                let mut arrival = Arrival { app, from, transfer: String::new(), now: None, last: Instant::now() };
+                let to = Target { home, dest: &home.inbox()?, replace: home.settings()?.replace, expect: None };
+                let got = receive(c, &to, &mut |p| arrival.hear(p));
+                arrival.end(&got);
                 let got = got?;
                 if let Some(text) = &got.text {
                     if !app.attached {
@@ -165,18 +250,44 @@ fn answer(c: &mut (impl Conn + ?Sized), first: Msg, home: &Home, from: &str, app
                 }
                 wire::send(c, &Msg::Done { names: names(&got.paths), already: got.already })
             }
-            Msg::Pull => {
-                let p = app.clipboard(from)?;
-                wire::send_payload(c, &p, &mut |_| {}).map(|_| ())
+            Msg::Pull { v, again } => {
+                let p = match again.and_then(|id| app.was_pasting(key, &id)) {
+                    Some(paths) => Payload::Files(paths),
+                    None => app.clipboard(from)?,
+                };
+                let mut remember = None;
+                if let (Payload::Files(paths), true) = (&p, v >= 2) {
+                    let this = (key.to_string(), wire::transfer_id(me, paths)?);
+                    let mut all = app.pasting.lock().unwrap();
+                    all.retain(|_, (t, _)| t.elapsed() < REMEMBER);
+                    all.insert(this.clone(), (Instant::now(), paths.clone()));
+                    remember = Some(this);
+                }
+                let out = wire::send_payload(c, &p, v, me, &mut |_| {});
+                if let Some(this) = remember {
+                    let mut all = app.pasting.lock().unwrap();
+                    if !matches!(&out, Err(e) if e.is::<Lost>()) {
+                        all.remove(&this);
+                    } else if let Some(t) = all.get_mut(&this) {
+                        t.0 = Instant::now();
+                    }
+                }
+                out.map(|_| ())
             }
             _ => bail!("unexpected request"),
         }
     })();
-    if let Err(e) = &result {
-        let _ = wire::send(c, &Msg::Error { msg: format!("{e:#}") });
-    }
+    refuse(c, &result);
     c.flush()?;
     result
+}
+
+/// Tells the other computer what went wrong here. Not when it's the connection, which should just end: after an
+/// answer, the other side wouldn't try again.
+fn refuse(c: &mut (impl Conn + ?Sized), result: &Result<()>) {
+    if let Some(e) = result.as_ref().err().filter(|e| !e.is::<Lost>()) {
+        let _ = wire::send(c, &Msg::Error { msg: format!("{e:#}") });
+    }
 }
 
 fn names(paths: &[PathBuf]) -> Vec<String> {
@@ -214,7 +325,7 @@ pub fn stdio(home: Home) -> Result<()> {
     let mut c = Both(std::io::BufReader::with_capacity(256 << 10, Pipe), c);
     let result = (|| -> Result<()> {
         match wire::recv(&mut c)? {
-            Msg::Ping => wire::send(&mut c, &Msg::Pong { name: home.name()? }),
+            Msg::Ping => wire::send(&mut c, &Msg::Pong { name: home.name()?, v: VERSION }),
             Msg::Pair { name, key, secret } => {
                 let me = home.identity()?.public;
                 if key != me {
@@ -222,13 +333,14 @@ pub fn stdio(home: Home) -> Result<()> {
                 }
                 wire::send(&mut c, &Msg::Paired { name: home.name()?, key: me })
             }
-            Msg::Push => {
-                let got = wire::receive_payload(&mut c, &home.inbox()?, home.settings()?.replace, &mut |_| {})?;
+            Msg::Push { .. } => {
+                let to = Target { home: &home, dest: &home.inbox()?, replace: home.settings()?.replace, expect: None };
+                let got = receive(&mut c, &to, &mut |_| {})?;
                 if let Some(t) = got.text {
                     let no_app = |_| anyhow!("the Fwoop app isn't running there, so its clipboard can't be set");
                     let mut app = own_app(&home).map_err(no_app)?;
-                    wire::send(&mut app, &Msg::Push)?;
-                    wire::send_payload(&mut app, &Payload::Text(t), &mut |_| {})?;
+                    wire::send(&mut app, &Msg::Push { v: VERSION })?;
+                    wire::send_payload(&mut app, &Payload::Text(t), VERSION, "", &mut |_| {})?;
                     if let Msg::Error { msg } = wire::recv(&mut app)? {
                         bail!("{msg}");
                     }
@@ -242,26 +354,48 @@ pub fn stdio(home: Home) -> Result<()> {
                 }
                 wire::send(&mut c, &Msg::Done { names: names(&got.paths), already: got.already })
             }
-            Msg::Pull => {
+            Msg::Pull { v, again } => {
                 // Only the app can see the clipboard, so pass its answer straight through.
                 let no_app = |_| anyhow!("the Fwoop app isn't running there, so its clipboard can't be read");
                 let mut app = own_app(&home).map_err(no_app)?;
-                wire::send(&mut app, &Msg::Pull)?;
+                wire::send(&mut app, &Msg::Pull { v, again })?;
                 app.flush()?;
+                pass_list(&mut app, &mut c)?;
                 match std::io::copy(&mut app, &mut c) {
                     // The app closes its side when it has finished.
-                    Err(e) if e.kind() != std::io::ErrorKind::UnexpectedEof => Err(e.into()),
+                    Err(e) if e.kind() != std::io::ErrorKind::UnexpectedEof => wire::net(Err(e), wire::DROPPED),
                     _ => Ok(()),
                 }
             }
             _ => bail!("unexpected request"),
         }
     })();
-    if let Err(e) = &result {
-        let _ = wire::send(&mut c, &Msg::Error { msg: format!("{e:#}") });
-    }
+    refuse(&mut c, &result);
     c.flush()?;
     Ok(())
+}
+
+/// Carries the start of a paste between the app and the other computer: the list one way, and what's there already
+/// the other. A text, or an older copy, has no list. After this, everything goes one way.
+fn pass_list(app: &mut secure::Secure, c: &mut (impl Conn + ?Sized)) -> Result<()> {
+    loop {
+        let m = wire::recv(app)?;
+        wire::send(c, &m)?;
+        match m {
+            Msg::List { more: true, .. } | Msg::Working => {}
+            Msg::List { .. } => break,
+            _ => return Ok(()),
+        }
+    }
+    wire::flush(c)?;
+    loop {
+        let m = wire::recv(c)?;
+        wire::send(app, &m)?;
+        wire::flush(app)?;
+        if !matches!(m, Msg::Have { more: true, .. } | Msg::Working) {
+            return Ok(());
+        }
+    }
 }
 
 struct Both<R, W>(R, W);

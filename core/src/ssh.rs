@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 pub const HELLO: &[u8] = b"\nFWOOP-STDIO-1\n";
 
 /// SSH sessions often have a bare PATH, so look inside the Mac app as well.
-const FIND_FWOOP: &str = "for t in fwoop /Applications/Fwoop.app/Contents/Helpers/fwoop \
+const FIND_FWOOP: &str = "for t in fwoop /opt/homebrew/bin/fwoop /usr/local/bin/fwoop /Applications/Fwoop.app/Contents/Helpers/fwoop \
 \"$HOME/Applications/Fwoop.app/Contents/Helpers/fwoop\" \"$HOME/.cargo/bin/fwoop\"; do \
 command -v \"$t\" >/dev/null 2>&1 && exec \"$t\" stdio; done; echo 'fwoop is not installed on that computer' >&2; exit 127";
 

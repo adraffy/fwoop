@@ -20,5 +20,9 @@ snow = "0.9"
 socket2 = { version = "0.5", features = ["all"] }
 trash = "5"
 
+# Uses the chip's own hashing on ARM, which is several times faster. On Intel it does so by itself.
+[target.'cfg(all(target_arch = "aarch64", not(windows)))'.dependencies]
+sha2 = { version = "0.10", features = ["asm"] }
+
 [profile.release]
 lto = "thin"

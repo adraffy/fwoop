@@ -1,9 +1,11 @@
 //! What this computer remembers: its own key, its name, and the computers it trusts.
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone)]
 pub struct Home {
@@ -38,6 +40,11 @@ pub struct Peer {
     pub ssh: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_command: Option<String>,
+}
+
+/// Seconds since 1970.
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn user_home() -> Result<PathBuf> {
@@ -167,6 +174,19 @@ impl Home {
         s.inbox = Some(full.clone());
         self.save_settings(&s)?;
         Ok(full)
+    }
+
+    /// Hidden folders holding transfers that haven't finished, and when each was last used.
+    pub fn unfinished(&self) -> BTreeMap<PathBuf, u64> {
+        fs::read(self.dir.join("unfinished.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn edit_unfinished(&self, f: impl FnOnce(&mut BTreeMap<PathBuf, u64>)) -> Result<()> {
+        self.locked(|| {
+            let mut all = self.unfinished();
+            f(&mut all);
+            write_private(&self.dir.join("unfinished.json"), &serde_json::to_vec_pretty(&all)?)
+        })
     }
 
     pub fn peers(&self) -> Result<Vec<Peer>> {

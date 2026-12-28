@@ -82,7 +82,8 @@ try! FileManager.default.createDirectory(at: temp, withIntermediateDirectories: 
 let pretend = temp.appendingPathComponent("core")
 try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"MacBook\",\"via\":\"lan\"},{\"name\":\"Mac mini\",\"why\":\"no answer\"}]}'\n".write(to: pretend, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: pretend.path)
-let suite = "fwoop-tour-\(UUID().uuidString)", app = App(core: Core(helper: pretend), settings: UserDefaults(suiteName: suite)!), menu = NSMenu()
+let tool = CommandLineTool(helper: pretend, folders: [temp.path]); _ = try! tool.install() // The usual menu, once everything is set up.
+let suite = "fwoop-tour-\(UUID().uuidString)", app = App(core: Core(helper: pretend), settings: UserDefaults(suiteName: suite)!, tool: tool), menu = NSMenu()
 let report: JSON = ["id": 1, "event": "receiving", "from": "MacBook", "bytes": Int64(1_200_000_000), "total": Int64(3_400_000_000), "name": "Trip.mov"]
 app.handle(report)
 app.menuNeedsUpdate(menu); app.menuWillOpen(menu)

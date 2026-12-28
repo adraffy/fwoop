@@ -27,6 +27,11 @@ same name gets a number, like `report 2.pdf`. If you'd rather have the new one t
 **Replace Existing Files**, and the old one goes to the Trash. Each computer has its own setting, for the files it
 receives and the ones you paste into its Finder folders. If the Trash isn't available, both are kept.
 
+Only what's missing is sent. If the other computer already has most of a folder, Fwoop compares the two and sends
+the files that changed. If the connection drops, it keeps trying for 2 minutes and carries on from where it was.
+After that, send it again to carry on. The part that arrived waits in a hidden folder for a week. Transfers under
+10 MB start over instead. Both computers need this version; with an older one, everything is sent each time.
+
 To paste in one step, choose **Enable One-Step Paste** and switch on Fwoop under Accessibility in System Settings.
 Without it, Fwoop puts things on your clipboard and you press Command-V. You also do that if you switch apps
 while it's fetching, or if it takes more than 5 seconds. Each new build needs this switched on again.
@@ -49,6 +54,19 @@ Computers that are also set up for SSH stay usable. A note that doesn't send com
 If macOS won't let Fwoop use Downloads, files go to a `Fwoop` folder in your home folder instead. That's
 normal for files sent over SSH, because macOS usually keeps SSH logins out of Downloads.
 
+## Command line
+Choose **Install Command Line Tool** to use `fwoop` in Terminal, with the same paired computers as the app:
+
+```sh
+fwoop send report.pdf Photos      # files and folders
+fwoop paste                       # what's on the other computer's clipboard, into this folder
+echo "hello" | fwoop send --text  # typed or piped text, as a file
+fwoop peers --check               # who's reachable
+```
+
+With more than one computer paired, add `--to NAME` or `--from NAME`. Run `fwoop help` for the rest. macOS may ask
+to let Terminal use the local network the first time.
+
 ## SSH
 Choose **Pair > Pair through SSH instead** and enter `user@host`. Fwoop must be installed there, and you must
 be able to log in with a key. Fwoop tries the local network first, then SSH.
@@ -60,6 +78,7 @@ be able to log in with a key. Fwoop tries the local network first, then SSH.
 - Searching the network sends random-looking data, not names or keys. Someone on the same network
   can still tell that Fwoop is running.
 - Paired computers can read your clipboard and send you files without asking. Only pair your own.
+- When a paired computer sends something, it learns which of those files are already in your folder for received files.
 - Nobody has independently reviewed this code.
 
 ## Layout

@@ -1,32 +1,74 @@
 //! The conversation between two computers. It runs over any two-way stream, so the
 //! same code serves the local network and SSH.
-use crate::land::{self, free_path, Landing};
+//!
+//! Files start with a list of what's coming. The other side answers with a hash of whatever it already has of
+//! that, whole or in part, and only the rest is sent. That makes a changed folder quick, and lets a dropped
+//! transfer carry on. Older copies don't know about lists, so they get and send everything.
+use crate::land;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::collections::HashSet;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub trait Conn: Read + Write + Send {}
 impl<T: Read + Write + Send> Conn for T {}
 
+/// 2 and up can take a list. Copies from before that say nothing, which counts as 0.
+pub const VERSION: u32 = 2;
 const MAX_MSG: usize = 1 << 20;
-const MAX_TEXT: u64 = 16 << 20;
-const CHUNK: usize = 256 << 10;
-/// How long to look for exact copies. The other computer hangs up after a minute of silence.
-const COMPARE: Duration = Duration::from_secs(20);
+pub const MAX_TEXT: u64 = 16 << 20;
+pub const CHUNK: usize = 256 << 10;
+
+/// One thing in a list.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Item {
+    pub path: String,
+    /// None for a folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub exec: bool,
+    #[serde(default)]
+    pub mtime: Option<u64>,
+}
+
+/// The first `len` bytes of the list's file number `n`, which the receiver has.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Part {
+    pub n: usize,
+    pub len: u64,
+    pub hash: String,
+}
+
+fn zero(n: &u64) -> bool {
+    *n == 0
+}
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Msg {
     Ping,
-    Pong { name: String },
+    Pong {
+        name: String,
+        #[serde(default)]
+        v: u32,
+    },
     /// "Here come some things for you."
-    Push,
-    /// "Send me what's on your clipboard."
-    Pull,
+    Push {
+        #[serde(default)]
+        v: u32,
+    },
+    /// "Send me what's on your clipboard." After a dropped connection, `again` names the transfer to carry on with.
+    Pull {
+        #[serde(default)]
+        v: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        again: Option<String>,
+    },
     /// Over SSH only, where the login already proves who is asking.
     Pair { name: String, key: String, secret: String },
     Paired { name: String, key: String },
@@ -39,8 +81,15 @@ pub enum Msg {
         #[serde(default)]
         replaced: u64,
     },
-    /// The first item also says how many bytes are coming in total, so both ends can show how far along it is.
-    /// Older copies leave `total` out and ignore it.
+    /// Everything that's coming, in as many messages as it takes. `id` stays the same when it's sent again.
+    List { id: String, items: Vec<Item>, more: bool },
+    /// What the receiver already has of it.
+    Have { items: Vec<Part>, more: bool },
+    /// The next file on the list is the same as the one you have.
+    Same,
+    /// "Still busy, don't hang up." Reading a very large file takes a while.
+    Working,
+    /// Without a list, the first item says how many bytes are coming in total. Older copies leave it out.
     Dir {
         path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,6 +102,9 @@ pub enum Msg {
         mtime: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         total: Option<u64>,
+        /// How much of it the receiver has, so what follows starts there.
+        #[serde(default, skip_serializing_if = "zero")]
+        from: u64,
     },
     Text { size: u64 },
     End { files: u64, bytes: u64 },
@@ -65,26 +117,120 @@ pub enum Msg {
     Error { msg: String },
 }
 
+/// The connection itself failed, so trying again may work.
+#[derive(Debug)]
+pub struct Lost {
+    what: String,
+    /// It went quiet, so there's no point waiting for a last word.
+    pub silent: bool,
+    /// What arrived is still here to carry on with.
+    pub kept: bool,
+    /// It was really a file here that changed or couldn't be read, partway through sending it. There's no way to
+    /// say that in the middle of a file, so this gives up on the connection, and starts again with a new list.
+    pub file: bool,
+}
+impl std::fmt::Display for Lost {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.what)
+    }
+}
+impl std::error::Error for Lost {}
+
+/// The other computer said no, and why.
+#[derive(Debug)]
+pub struct Refused(pub String);
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Refused {}
+impl Refused {
+    /// An older copy that has never heard of lists.
+    pub fn too_old(&self) -> bool {
+        self.0.contains("unknown variant")
+    }
+}
+
+/// Marks an error from the connection, as opposed to one from a file.
+pub fn net<T>(r: io::Result<T>, what: &str) -> Result<T> {
+    r.map_err(|e| {
+        let eof = e.kind() == io::ErrorKind::UnexpectedEof;
+        let silent = matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock);
+        Lost { what: if eof { what.to_string() } else { format!("{what}: {e}") }, silent, kept: false, file: false }.into()
+    })
+}
+
+const CLOSED: &str = "the connection closed";
+pub const DROPPED: &str = "the connection dropped partway";
+
 pub fn send<T: Serialize>(c: &mut (impl Write + ?Sized), m: &T) -> Result<()> {
     let b = serde_json::to_vec(m)?;
     if b.len() > MAX_MSG {
         bail!("message too large");
     }
-    c.write_all(&(b.len() as u32).to_be_bytes())?;
-    c.write_all(&b)?;
-    Ok(())
+    net(c.write_all(&(b.len() as u32).to_be_bytes()), DROPPED)?;
+    net(c.write_all(&b), DROPPED)
+}
+
+pub fn flush(c: &mut (impl Write + ?Sized)) -> Result<()> {
+    net(c.flush(), DROPPED)
 }
 
 pub fn recv<T: DeserializeOwned>(c: &mut (impl Read + ?Sized)) -> Result<T> {
     let mut len = [0u8; 4];
-    c.read_exact(&mut len).context("the connection closed")?;
+    net(c.read_exact(&mut len), CLOSED)?;
     let len = u32::from_be_bytes(len) as usize;
     if len > MAX_MSG {
         bail!("message too large");
     }
     let mut b = vec![0u8; len];
-    c.read_exact(&mut b).context("the connection closed")?;
+    net(c.read_exact(&mut b), CLOSED)?;
     Ok(serde_json::from_slice(&b)?)
+}
+
+/// The next message that says something. A refusal becomes an error.
+pub fn next(c: &mut (impl Read + ?Sized)) -> Result<Msg> {
+    loop {
+        match recv(c)? {
+            Msg::Working => {}
+            Msg::Error { msg } => return Err(Refused(msg).into()),
+            m => return Ok(m),
+        }
+    }
+}
+
+/// Tells the other side every few seconds that this one is still busy.
+pub struct Busy(Instant);
+impl Busy {
+    pub fn new() -> Busy {
+        Busy(Instant::now())
+    }
+    pub fn tell(&mut self, c: &mut (impl Write + ?Sized)) -> Result<()> {
+        if self.0.elapsed() > Duration::from_secs(5) {
+            send(c, &Msg::Working)?;
+            flush(c)?;
+            self.0 = Instant::now();
+        }
+        Ok(())
+    }
+}
+
+/// A hash of the first `len` bytes of a file, or None if it can't be read or is shorter than that.
+pub fn digest(p: &Path, len: u64, busy: &mut dyn FnMut() -> Result<()>) -> Result<Option<String>> {
+    let Ok(mut f) = File::open(p) else { return Ok(None) };
+    let (mut h, mut left) = (Sha256::new(), len);
+    let mut buf = vec![0u8; (4 * CHUNK).min(len.max(1) as usize)];
+    while left > 0 {
+        let want = buf.len().min(left as usize);
+        if f.read_exact(&mut buf[..want]).is_err() {
+            return Ok(None);
+        }
+        h.update(&buf[..want]);
+        left -= want as u64;
+        busy()?;
+    }
+    Ok(Some(hex::encode(h.finalize())))
 }
 
 #[derive(Debug, Clone)]
@@ -98,21 +244,24 @@ pub enum Payload {
 
 /// How far along a transfer is.
 pub struct Progress<'a> {
+    /// Includes what didn't need sending, because the other side had it.
     pub bytes: u64,
     /// 0 when the other copy is too old to say.
     pub total: u64,
     /// The first file or folder's name.
     pub name: &'a str,
+    /// The list's id, or empty without a list.
+    pub id: &'a str,
+    /// Comparing what each side has. Nothing is moving yet.
+    pub checking: bool,
 }
 
 #[derive(Default, Debug)]
 pub struct Sent {
     pub files: u64,
     pub bytes: u64,
-    total: u64,
-    /// Whether the other side has been told the total yet.
-    told: bool,
-    name: String,
+    /// How many of those bytes were already there.
+    pub reused: u64,
     /// Links and special files, which aren't sent. Reported so nothing goes missing silently.
     pub skipped: Vec<PathBuf>,
 }
@@ -121,128 +270,183 @@ pub fn is_junk(name: &str) -> bool {
     matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini") || name.starts_with("._")
 }
 
-impl Sent {
-    fn announce(&mut self) -> Option<u64> {
-        (!std::mem::replace(&mut self.told, true)).then_some(self.total)
+/// What to send, and the name each will have. Two things from different places can share a name, and
+/// shouldn't end up as one, so the second gets a number.
+fn named(paths: &[PathBuf]) -> Result<Vec<(PathBuf, String)>> {
+    let mut used = HashSet::new();
+    let one = |path: &PathBuf| {
+        let full = fs::canonicalize(path).with_context(|| format!("can't open {}", path.display()))?;
+        let name = full.file_name().and_then(|n| n.to_str()).ok_or_else(|| anyhow!("can't send {}", path.display()))?;
+        let name = land::numbered(name).find(|n| used.insert(n.to_lowercase())).unwrap();
+        Ok((full, name))
+    };
+    paths.iter().map(one).collect()
+}
+
+/// The same for the same things from the same computer, even if they've changed since.
+fn id_of(who: &str, named: &[(PathBuf, String)]) -> String {
+    let mut h = Sha256::new();
+    h.update(who);
+    for (_, name) in named {
+        h.update([0]);
+        h.update(name);
+    }
+    hex::encode(&h.finalize()[..8])
+}
+
+pub fn transfer_id(who: &str, paths: &[PathBuf]) -> Result<String> {
+    Ok(id_of(who, &named(paths)?))
+}
+
+fn describe(full: &Path, path: &str) -> io::Result<Item> {
+    let meta = fs::metadata(full)?;
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs());
+    Ok(Item { path: path.to_string(), size: Some(meta.len()), exec: land::runnable(&meta), mtime })
+}
+
+fn walk(full: &Path, rel: &str, out: &mut Vec<(PathBuf, Item)>, skipped: &mut Vec<PathBuf>) -> Result<()> {
+    let meta = fs::symlink_metadata(full)?;
+    if meta.is_dir() {
+        out.push((full.to_path_buf(), Item { path: rel.to_string(), size: None, exec: false, mtime: None }));
+        let mut entries = fs::read_dir(full)
+            .and_then(|all| all.collect::<io::Result<Vec<_>>>())
+            .with_context(|| format!("can't read {}", full.display()))?;
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            match e.file_name().to_str() {
+                Some(n) if is_junk(n) => {}
+                Some(n) => walk(&e.path(), &format!("{rel}/{n}"), out, skipped)?,
+                None => skipped.push(e.path()),
+            }
+        }
+    } else if meta.is_file() {
+        let item = describe(full, rel).with_context(|| format!("can't open {}", full.display()))?;
+        out.push((full.to_path_buf(), item));
+    } else {
+        skipped.push(full.to_path_buf());
+    }
+    Ok(())
+}
+
+/// Sends the list, and finds out which files the other side has, whole or in part.
+fn compare(c: &mut (impl Conn + ?Sized), id: &str, all: &[(PathBuf, Item)]) -> Result<HashMap<usize, u64>> {
+    let (mut items, mut size) = (vec![], 0);
+    for (_, i) in all {
+        size += i.path.len() + 100;
+        items.push(i.clone());
+        if size > MAX_MSG / 4 {
+            send(c, &Msg::List { id: id.to_string(), items: std::mem::take(&mut items), more: true })?;
+            size = 0;
+        }
+    }
+    send(c, &Msg::List { id: id.to_string(), items, more: false })?;
+    flush(c)?;
+    let (mut same, mut busy) = (HashMap::new(), Busy::new());
+    loop {
+        let Msg::Have { items, more } = next(c)? else { bail!("unexpected answer") };
+        for p in items {
+            let (full, item) = all.get(p.n).context("unexpected answer")?;
+            if item.size.is_some_and(|s| p.len <= s) && digest(full, p.len, &mut || busy.tell(c))?.as_ref() == Some(&p.hash) {
+                same.insert(p.n, p.len);
+            }
+        }
+        if !more {
+            return Ok(same);
+        }
     }
 }
 
-/// How many bytes there are to send. Only a guide, so anything unreadable is left for the sending to report.
-fn measure(p: &Path) -> u64 {
-    match fs::symlink_metadata(p) {
-        Ok(m) if m.is_file() => m.len(),
-        Ok(m) if m.is_dir() => fs::read_dir(p).map_or(0, |all| {
-            let wanted = all.flatten().filter(|e| !e.file_name().to_str().is_some_and(is_junk));
-            wanted.fold(0, |sum: u64, e| sum.saturating_add(measure(&e.path())))
-        }),
-        _ => 0,
-    }
-}
-
-pub fn send_payload(c: &mut (impl Conn + ?Sized), p: &Payload, progress: &mut dyn FnMut(Progress)) -> Result<Sent> {
+/// `v` is the version the other side speaks, and `who` this computer's public key.
+pub fn send_payload(
+    c: &mut (impl Conn + ?Sized),
+    p: &Payload,
+    v: u32,
+    who: &str,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Sent> {
     let mut sent = Sent::default();
     match p {
         Payload::Files(paths) => {
-            let full = |p: &PathBuf| fs::canonicalize(p).map_or(0, |p| measure(&p));
-            sent.total = paths.iter().fold(0, |sum: u64, p| sum.saturating_add(full(p)));
-            let mut used = HashSet::new();
-            for path in paths {
-                let full = fs::canonicalize(path).with_context(|| format!("can't open {}", path.display()))?;
-                let name = full
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .ok_or_else(|| anyhow!("can't send {}", path.display()))?
-                    .to_string();
-                // Two things from different places can have the same name, and shouldn't end up as one.
-                let name = land::numbered(&name).find(|n| used.insert(n.to_lowercase())).unwrap();
-                if sent.name.is_empty() {
-                    sent.name = name.clone();
+            let named = named(paths)?;
+            let mut all = vec![];
+            for (full, name) in &named {
+                walk(full, name, &mut all, &mut sent.skipped)?;
+            }
+            let total = all.iter().fold(0u64, |sum, (_, i)| sum.saturating_add(i.size.unwrap_or(0)));
+            let name = named.first().map_or("", |n| &n.1);
+            let (id, have) = if v >= 2 {
+                let id = id_of(who, &named);
+                progress(Progress { bytes: 0, total, name, id: &id, checking: true });
+                let have = compare(c, &id, &all)?;
+                (id, have)
+            } else {
+                Default::default()
+            };
+            let mut buf = vec![0u8; CHUNK];
+            for (n, (full, item)) in all.iter().enumerate() {
+                let first = (v < 2 && n == 0).then_some(total);
+                let Some(listed) = item.size else {
+                    if v < 2 {
+                        send(c, &Msg::Dir { path: item.path.clone(), total: first })?;
+                    }
+                    continue;
+                };
+                sent.files += 1;
+                let mut from = have.get(&n).copied();
+                if from == Some(listed) {
+                    send(c, &Msg::Same)?;
+                    sent.bytes += listed;
+                    sent.reused += listed;
+                    progress(Progress { bytes: sent.bytes, total, name, id: &id, checking: false });
+                    continue;
                 }
-                send_tree(c, &full, &name, &mut sent, progress)?;
+                let cant = || format!("can't open {}", full.display());
+                let mut f = File::open(full).with_context(cant)?;
+                let Item { path, size, exec, mtime } = describe(full, &item.path).with_context(cant)?;
+                let size = size.unwrap_or(0);
+                if size != listed {
+                    from = None; // It has changed since the list was made.
+                }
+                let from = from.unwrap_or(0);
+                f.seek(SeekFrom::Start(from))?;
+                send(c, &Msg::File { path, size, exec, mtime, total: first, from })?;
+                sent.bytes += from;
+                sent.reused += from;
+                let mut left = size - from;
+                while left > 0 {
+                    let want = buf.len().min(left as usize);
+                    let n = match f.read(&mut buf[..want]) {
+                        Ok(n) if n > 0 => n,
+                        problem => {
+                            let why = problem.err().map_or("it changed while it was being sent".into(), |e| e.to_string());
+                            return Err(Lost { what: format!("can't send {}: {why}", full.display()), silent: true, kept: false, file: true }.into());
+                        }
+                    };
+                    net(c.write_all(&buf[..n]), DROPPED)?;
+                    left -= n as u64;
+                    sent.bytes += n as u64;
+                    progress(Progress { bytes: sent.bytes, total, name, id: &id, checking: false });
+                }
             }
         }
         Payload::Note { name, text } => {
-            send(c, &Msg::File { path: name.clone(), size: text.len() as u64, exec: false, mtime: None, total: None })?;
-            c.write_all(text.as_bytes())?;
+            let size = text.len() as u64;
+            send(c, &Msg::File { path: name.clone(), size, exec: false, mtime: None, total: None, from: 0 })?;
+            net(c.write_all(text.as_bytes()), DROPPED)?;
             sent.files = 1;
-            sent.bytes = text.len() as u64;
+            sent.bytes = size;
         }
         Payload::Text(text) => {
             if text.len() as u64 > MAX_TEXT {
                 bail!("that's too much text for a clipboard; send it as a file");
             }
             send(c, &Msg::Text { size: text.len() as u64 })?;
-            c.write_all(text.as_bytes())?;
+            net(c.write_all(text.as_bytes()), DROPPED)?;
         }
     }
     send(c, &Msg::End { files: sent.files, bytes: sent.bytes })?;
-    c.flush()?;
+    flush(c)?;
     Ok(sent)
-}
-
-fn send_tree(
-    c: &mut (impl Conn + ?Sized),
-    full: &Path,
-    rel: &str,
-    sent: &mut Sent,
-    progress: &mut dyn FnMut(Progress),
-) -> Result<()> {
-    let meta = fs::symlink_metadata(full)?;
-    if meta.is_dir() {
-        send(c, &Msg::Dir { path: rel.to_string(), total: sent.announce() })?;
-        let mut entries = fs::read_dir(full)
-            .with_context(|| format!("can't read {}", full.display()))?
-            .collect::<std::io::Result<Vec<_>>>()?;
-        entries.sort_by_key(|e| e.file_name());
-        for e in entries {
-            match e.file_name().to_str() {
-                Some(n) if is_junk(n) => {}
-                Some(n) => send_tree(c, &e.path(), &format!("{rel}/{n}"), sent, progress)?,
-                None => sent.skipped.push(e.path()),
-            }
-        }
-    } else if meta.is_file() {
-        let mut f = File::open(full).with_context(|| format!("can't open {}", full.display()))?;
-        let meta = f.metadata()?;
-        let size = meta.len();
-        #[cfg(unix)]
-        let exec = {
-            use std::os::unix::fs::PermissionsExt;
-            meta.permissions().mode() & 0o100 != 0
-        };
-        #[cfg(not(unix))]
-        let exec = false;
-        let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs());
-        send(c, &Msg::File { path: rel.to_string(), size, exec, mtime, total: sent.announce() })?;
-        let mut left = size;
-        let mut buf = vec![0u8; CHUNK.min(size.max(1) as usize)];
-        while left > 0 {
-            let want = buf.len().min(left as usize);
-            let n = f.read(&mut buf[..want])?;
-            if n == 0 {
-                bail!("{} got shorter while it was being sent; try again", full.display());
-            }
-            c.write_all(&buf[..n])?;
-            left -= n as u64;
-            sent.bytes += n as u64;
-            progress(Progress { bytes: sent.bytes, total: sent.total, name: &sent.name });
-        }
-        sent.files += 1;
-    } else {
-        sent.skipped.push(full.to_path_buf());
-    }
-    Ok(())
-}
-
-#[derive(Default, Debug)]
-pub struct Received {
-    /// Where everything is now, including what was already here.
-    pub paths: Vec<PathBuf>,
-    pub already: u64,
-    pub replaced: u64,
-    pub text: Option<String>,
-    pub files: u64,
-    pub bytes: u64,
 }
 
 /// Turns a path from the other computer into safe names for this one.
@@ -278,124 +482,6 @@ pub fn safe_parts(path: &str, windows: bool) -> Option<Vec<String>> {
     (parts.len() < 200).then_some(parts)
 }
 
-/// Holds things while they arrive, and is deleted if the transfer doesn't finish.
-struct Staging(PathBuf);
-impl Drop for Staging {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-pub fn receive_payload(
-    c: &mut (impl Conn + ?Sized),
-    dest: &Path,
-    replace: bool,
-    progress: &mut dyn FnMut(Progress),
-) -> Result<Received> {
-    let mut got = Received::default();
-    let mut staging: Option<Staging> = None;
-    let mut top: Vec<String> = vec![];
-    let mut expected = 0;
-    let mut buf = vec![0u8; CHUNK];
-    loop {
-        match recv::<Msg>(c)? {
-            Msg::Dir { path, total } => {
-                expected = total.unwrap_or(expected);
-                let target = place(&mut staging, &mut top, dest, &path)?;
-                fs::create_dir_all(target)?;
-            }
-            Msg::File { path, size, exec, mtime, total } => {
-                expected = total.unwrap_or(expected);
-                let target = place(&mut staging, &mut top, dest, &path)?;
-                let parent = target.parent().unwrap();
-                fs::create_dir_all(parent)?;
-                // Two names can clash here even if they didn't there, e.g. "a.txt" and "A.txt".
-                let target = free_path(parent, target.file_name().unwrap().to_str().unwrap());
-                let name = target.file_name().unwrap().to_str().unwrap().to_string();
-                if staging.as_ref().is_some_and(|s| s.0 == parent) && !top.contains(&name) {
-                    top.push(name);
-                }
-                let mut o = fs::OpenOptions::new();
-                o.write(true).create_new(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    o.mode(if exec { 0o755 } else { 0o644 });
-                }
-                #[cfg(not(unix))]
-                let _ = exec;
-                let mut f = o.open(&target)?;
-                let mut left = size;
-                while left > 0 {
-                    let want = buf.len().min(left as usize);
-                    c.read_exact(&mut buf[..want]).context("the connection dropped partway")?;
-                    f.write_all(&buf[..want])?;
-                    left -= want as u64;
-                    got.bytes += want as u64;
-                    progress(Progress { bytes: got.bytes, total: expected, name: &top[0] });
-                }
-                if let Some(s) = mtime {
-                    if let Some(t) = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(s)) {
-                        let _ = f.set_modified(t);
-                    }
-                }
-                got.files += 1;
-            }
-            Msg::Text { size } => {
-                if size > MAX_TEXT {
-                    bail!("that's too much text for a clipboard");
-                }
-                let mut b = vec![0u8; size as usize];
-                c.read_exact(&mut b).context("the connection dropped partway")?;
-                got.text = Some(String::from_utf8(b)?);
-            }
-            Msg::End { files, bytes } => {
-                if files != got.files || bytes != got.bytes {
-                    bail!("some of it didn't arrive");
-                }
-                break;
-            }
-            Msg::Error { msg } => bail!("{msg}"),
-            other => bail!("unexpected message: {other:?}"),
-        }
-    }
-    if let Some(s) = &staging {
-        let until = Instant::now() + COMPARE;
-        for name in &top {
-            let from = s.0.join(name);
-            if fs::symlink_metadata(&from).is_ok() {
-                got.paths.push(match land::land(&from, dest, name, replace, until)? {
-                    Landing::New(p) => p,
-                    Landing::Already(p) => {
-                        got.already += 1;
-                        p
-                    }
-                    Landing::Replaced(p) => {
-                        got.replaced += 1;
-                        p
-                    }
-                });
-            }
-        }
-    }
-    Ok(got)
-}
-
-fn place(staging: &mut Option<Staging>, top: &mut Vec<String>, dest: &Path, path: &str) -> Result<PathBuf> {
-    let parts = safe_parts(path, cfg!(windows)).ok_or_else(|| anyhow!("refused an unsafe name: {path:?}"))?;
-    if staging.is_none() {
-        let mut r = [0u8; 6];
-        getrandom::fill(&mut r).map_err(|e| anyhow!("{e}"))?;
-        let dir = dest.join(format!(".fwoop-{}", hex::encode(r)));
-        fs::create_dir_all(&dir).with_context(|| format!("can't write to {}", dest.display()))?;
-        *staging = Some(Staging(dir));
-    }
-    if !top.contains(&parts[0]) {
-        top.push(parts[0].clone());
-    }
-    Ok(parts.iter().fold(staging.as_ref().unwrap().0.clone(), |p, n| p.join(n)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,84 +505,5 @@ mod tests {
         // On Windows a backslash or drive letter would otherwise change folders.
         assert_eq!(one("..\\..\\evil"), ".._.._evil");
         assert_eq!(one("C:\\x"), "C__x");
-    }
-
-    fn roundtrip(msgs: impl FnOnce(&mut Vec<u8>), dest: &Path) -> Result<Received> {
-        let mut b = vec![];
-        msgs(&mut b);
-        receive_payload(&mut std::io::Cursor::new(b), dest, true, &mut |_| {})
-    }
-
-    #[test]
-    fn both_ends_know_the_total() {
-        let root = std::env::temp_dir().join(format!("fwoop-total-{}", std::process::id()));
-        let (src, dest) = (root.join("Trip"), root.join("dest"));
-        fs::create_dir_all(src.join("deep")).unwrap();
-        fs::create_dir_all(&dest).unwrap();
-        fs::write(src.join("a"), [1; 300]).unwrap();
-        fs::write(src.join("deep/b"), [2; 700]).unwrap();
-        fs::write(src.join(".DS_Store"), [3; 50]).unwrap();
-        fs::write(root.join("c"), [4; 24]).unwrap();
-        let mut wire = std::io::Cursor::new(vec![]);
-        let (mut out, mut back) = (vec![], vec![]);
-        let all = Payload::Files(vec![src, root.join("c")]);
-        send_payload(&mut wire, &all, &mut |p| out.push((p.bytes, p.total, p.name.to_string()))).unwrap();
-        wire.set_position(0);
-        receive_payload(&mut wire, &dest, false, &mut |p| back.push((p.bytes, p.total, p.name.to_string()))).unwrap();
-        let want = [300, 1000, 1024].map(|n| (n, 1024, "Trip".to_string()));
-        assert_eq!((&out[..], &back[..]), (&want[..], &want[..]));
-        fs::remove_dir_all(&root).unwrap();
-        // What an older copy sends has no total, and that's fine.
-        let old = r#"{"t":"file","path":"a","size":1,"exec":false,"mtime":null}"#;
-        assert!(matches!(serde_json::from_str(old).unwrap(), Msg::File { total: None, .. }));
-    }
-
-    #[test]
-    fn things_with_the_same_name_all_arrive() {
-        let root = std::env::temp_dir().join(format!("fwoop-same-{}", std::process::id()));
-        let dest = root.join("dest");
-        fs::create_dir_all(&dest).unwrap();
-        for d in ["1", "2"] {
-            fs::create_dir_all(root.join(d).join("Trip")).unwrap();
-            fs::write(root.join(d).join("a.txt"), d).unwrap();
-            fs::write(root.join(d).join("Trip/in"), d).unwrap();
-        }
-        let read = |n: &str| fs::read_to_string(dest.join(n)).unwrap();
-        let mut wire = std::io::Cursor::new(vec![]);
-        let all = ["1/a.txt", "2/a.txt", "1/Trip", "2/Trip"].map(|p| root.join(p)).to_vec();
-        send_payload(&mut wire, &Payload::Files(all), &mut |_| {}).unwrap();
-        wire.set_position(0);
-        assert_eq!(receive_payload(&mut wire, &dest, false, &mut |_| {}).unwrap().paths.len(), 4);
-        assert_eq!(["a.txt", "a 2.txt", "Trip/in", "Trip 2/in"].map(read), ["1", "2", "1", "2"]);
-        // An older copy sends the same name twice, and names that only differ in case clash on most Macs.
-        fs::remove_dir_all(&dest).unwrap();
-        fs::create_dir_all(&dest).unwrap();
-        let file = |p: &str| Msg::File { path: p.into(), size: 1, exec: false, mtime: None, total: None };
-        let got = roundtrip(|b| {
-            for (n, c) in [("a.txt", b"1"), ("a.txt", b"2"), ("A.txt", b"3")] {
-                send(b, &file(n)).unwrap();
-                b.extend(c);
-            }
-            send(b, &Msg::End { files: 3, bytes: 3 }).unwrap()
-        }, &dest).unwrap();
-        let mut have: Vec<_> = got.paths.iter().map(|p| fs::read_to_string(p).unwrap()).collect();
-        have.sort();
-        assert_eq!((have, fs::read_dir(&dest).unwrap().count()), (["1", "2", "3"].map(String::from).to_vec(), 3));
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn unfinished_or_unsafe_transfers_leave_nothing() {
-        let dest = std::env::temp_dir().join(format!("fwoop-test-{}", std::process::id()));
-        fs::create_dir_all(&dest).unwrap();
-        let file = |p: &str, size| Msg::File { path: p.into(), size, exec: false, mtime: None, total: None };
-        let cut = roundtrip(|b| { send(b, &file("a.txt", 10)).unwrap(); b.extend(b"abc") }, &dest);
-        assert!(cut.is_err());
-        let evil = roundtrip(|b| { send(b, &file("../evil", 0)).unwrap() }, &dest);
-        assert!(evil.is_err());
-        let no_end = roundtrip(|b| { send(b, &file("a.txt", 3)).unwrap(); b.extend(b"abc") }, &dest);
-        assert!(no_end.is_err());
-        assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
-        fs::remove_dir_all(&dest).unwrap();
     }
 }

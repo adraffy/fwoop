@@ -11,7 +11,9 @@ for how people use it.
   - `lan.rs`: finding and reaching computers on the local network
   - `ssh.rs`: the same conversation through `ssh host fwoop stdio`
   - `pair.rs`: pairing by one-time code or through SSH
-  - `wire.rs`: messages, sending and receiving. Works over any two-way stream.
+  - `wire.rs`: messages, comparing and sending. Works over any two-way stream.
+  - `receive.rs`: receiving, and offering what's already here so it isn't sent again
+  - `staging.rs`: the hidden folder things arrive in, which outlives a dropped connection
   - `land.rs`: putting what arrived in its folder: exact copies, numbered names, replacing and the Trash
   - `serve.rs`: the long-running helper, and the far end of an SSH connection
 - `mac/`: Swift and AppKit menu bar app. `mac/Sources/App.swift` ties it together.
@@ -19,6 +21,7 @@ for how people use it.
   - `Computers.swift`: the paired list, and whether each one answers
   - `Moves.swift`: progress, beside the menu bar icon and at the top of the menu
   - `Tiles.swift`: the drop zone, with a tile for each computer
+  - `CommandLineTool.swift`: links `fwoop` into a folder on the path
   - `AutoPaste.swift`: presses ⌘V after a paste arrives, when the Accessibility permission allows it
   - `MenuIcon.swift`: draws the menu bar icon in code: not paired, paired, moving and problem
   - `mac/Icon/`: the app icon, and the README's pictures of the menu bar icon and of how Fwoop works (`Tour.swift`).
@@ -42,6 +45,13 @@ Run all of these after changing `core/`. Everything works with Apple's command l
   app swap JSON lines over stdin and stdout, so a Windows app can use the same core. Guard any
   system-specific code in the core with `cfg`, and keep it small.
 - **One conversation, any connection.** LAN and SSH both use `wire.rs`. Don't fork the logic per transport.
+- **Send only what's missing.** The sender lists everything first. The receiver answers with SHA-256 hashes of what it has:
+  part of an interrupted transfer, or files of the same size in a copy that's already there. The sender checks each hash
+  against its own file and sends the rest. Nothing is reused without a matching hash. Files are never patched in place:
+  a complete new folder is built from clones and new files, and then put in place as usual.
+- **Retry only what can carry on.** A `Lost` error means the connection failed, so `fwoop send` and `fwoop paste` try again
+  if there's a list. A `Refused` error is the other side's answer and is final. Never answer a `Lost` with an `Error`
+  message, or the other side won't try again. Never send any message in the middle of a file's data.
 - **Copying sends nothing.** Content leaves a computer only when someone sends it or pastes it elsewhere.
 - **No accept dialogs between paired computers.** Pairing is the permission.
 - **Pairing always says what's happening.** The window stays open while it waits, shows success, failure or a
@@ -66,16 +76,21 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 - Treat every received path as hostile: go through `safe_parts`, never follow links, never overwrite.
   Replacing is off unless the receiving computer turned it on, and moves the old one to the Trash first. If that
   fails, both stay. Only whole transfers replace anything.
-- Received items stay in a hidden staging folder until the transfer is complete.
+- Received items stay in a hidden staging folder until the transfer is complete. It's deleted afterwards, except when the
+  connection was lost during a transfer of 10 MB or more. Those are listed in `~/.fwoop/unfinished.json` and deleted after
+  a week. Only delete folders that pass `is_ours`.
+- Only offer hashes of files under the names being sent, in the folder they're going to. Never follow links there.
 - A damaged `identity.json` is an error. Never replace it silently, because that breaks every pairing.
 - Changing the handshake, `PROLOGUE`, `MAGIC`, `HELLO` or `Msg` can stop older copies from connecting. Say so.
+  `Push` and `Pull` carry a version, `v`. Copies from before lists say nothing, and get and send everything.
 - Use `snow` and the existing crates. Don't write new cryptography.
 
 ## Testing rules
 - Never use the real `~/.fwoop`, clipboard or SSH setup in tests. Set `FWOOP_HOME`, `FWOOP_PORT` and
   `FWOOP_FIND_PORT`, use a private named pasteboard, and use the temporary SSH server in `tests/run.py`.
 - `FWOOP_TRASH` is a folder to use in place of the Trash. Always set it when a test replaces files.
-- `FWOOP_CODE_SECONDS` makes pairing codes run out sooner, never later.
+- `FWOOP_CODE_SECONDS` makes pairing codes run out sooner, never later. `FWOOP_RETRY_SECONDS` does the same for
+  reconnecting, and `FWOOP_KEEP_SECONDS` for keeping interrupted transfers.
 - `FWOOP_SSH` replaces the `ssh` command, like `GIT_SSH_COMMAND`.
 - A new way to fail needs a test that shows nothing is left behind.
 
@@ -99,6 +114,6 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 - Pairing and connecting have worked between two real Macs on one Wi-Fi network. Hotkeys, the drop zone and
   pasting into Finder are untested by hand.
 - No Windows app. The core compiles for Windows but has never run there.
-- No waiting for sleeping computers, no picker for 3 or more, and no resuming interrupted transfers.
+- No waiting for sleeping computers, and no picker for 3 or more.
 - No direct Mac-to-Mac Wi-Fi, for networks that keep devices apart.
 - No independent security review.

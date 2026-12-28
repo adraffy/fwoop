@@ -4,8 +4,11 @@ import AppKit
 /// at the top of the menu, which keeps counting while the menu is open.
 final class Moves {
     final class One {
-        fileprivate let what: String, id: Int?, row = NSMenuItem()
+        fileprivate let what: String, id: Int?
+        let row = NSMenuItem()
         fileprivate var bytes: Int64 = 0, total: Int64 = 0
+        /// What it's doing when nothing is moving.
+        fileprivate var doing: String?
 
         fileprivate init(_ what: String, id: Int?) {
             self.what = what
@@ -13,7 +16,8 @@ final class Moves {
             fill()
         }
         fileprivate func fill() {
-            row.title = bytes == 0 ? what : "\(what): \(Moves.amount(bytes, of: total))"
+            let details = [doing, bytes == 0 ? nil : Moves.amount(bytes, of: total)].compactMap { $0 }
+            row.title = details.isEmpty ? what : "\(what): \(details.joined(separator: ", "))"
             row.attributedTitle = NSAttributedString(string: row.title, attributes: [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .regular),
                 .foregroundColor: NSColor.secondaryLabelColor,
@@ -39,11 +43,16 @@ final class Moves {
 
     func arriving(_ id: Int) -> One? { all.first { $0.id == id } }
 
-    /// Takes a report from the core. Other events don't have a total, so they change nothing.
+    /// Takes a report from the core. Its last answer has no total, so that changes nothing.
     func update(_ one: One, _ e: JSON) {
-        guard let bytes = e["bytes"] as? Int64, let total = e["total"] as? Int64 else { return }
-        (one.bytes, one.total) = (bytes, total)
-        one.row.toolTip = e["name"] as? String
+        switch e["event"] as? String {
+        case "checking": one.doing = "comparing"
+        case "waiting", "receiving_paused": one.doing = "reconnecting"
+        default:
+            guard let bytes = e["bytes"] as? Int64, let total = e["total"] as? Int64 else { return }
+            (one.bytes, one.total, one.doing) = (bytes, total, nil)
+            one.row.toolTip = e["name"] as? String
+        }
         one.fill()
         onChange()
     }
@@ -82,5 +91,5 @@ final class Moves {
         let a = size(bytes).split(whereSeparator: \.isWhitespace), b = size(total).split(whereSeparator: \.isWhitespace)
         return (a.count == 2 && b.count == 2 && a[1] == b[1] ? String(a[0]) : size(bytes)) + " of " + size(total)
     }
-    private static func size(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
+    static func size(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
 }

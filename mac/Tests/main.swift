@@ -2,6 +2,7 @@
 // yours is never read or changed. Also saves pictures of each window to the folder given.
 import AppKit
 
+setvbuf(stdout, nil, _IOLBF, 0) // So a crash doesn't swallow what came before it.
 let args = CommandLine.arguments
 let helper = URL(fileURLWithPath: args[1]), pictures = URL(fileURLWithPath: args[2])
 let app = NSApplication.shared
@@ -197,16 +198,36 @@ if !AutoPaste.allowed { // True on most Macs that run these tests, and the case 
 let two = root.appendingPathComponent("two")
 try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"MacBook\",\"via\":\"lan\"},{\"name\":\"Windows PC\",\"why\":\"Local Network\"}]}'\n".write(to: two, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: two.path)
-let suite = "fwoop-test-\(UUID().uuidString)", whole = App(core: Core(helper: two), settings: UserDefaults(suiteName: suite)!), menu = NSMenu()
+// The command line tool, linked into pretend folders. Installing it with a password isn't tried for real.
+let app1 = root.appendingPathComponent("It's \"here\"/Fwoop.app/Contents/Helpers/fwoop"), app2 = root.appendingPathComponent("moved/Fwoop.app/Contents/Helpers/fwoop")
+let brew = root.appendingPathComponent("brew").path, local = root.appendingPathComponent("local/bin").path
+for h in [app1, app2] {
+    try! FileManager.default.createDirectory(at: h.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try! FileManager.default.createSymbolicLink(at: h, withDestinationURL: helper)
+}
+try! FileManager.default.createDirectory(atPath: brew, withIntermediateDirectories: true)
+let tool = CommandLineTool(helper: app1, folders: [brew, local]), before = tool.installed, went = (try? tool.install()) == true
+let help = Process(), helped = Pipe(); help.executableURL = URL(fileURLWithPath: brew + "/fwoop"); help.arguments = ["help"]; help.standardOutput = helped; try? help.run(); help.waitUntilExit()
+check("installs a fwoop command that works, without a password if it can", !before && went && tool.installed && String(decoding: helped.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).contains("fwoop send"))
+let moved = CommandLineTool(helper: app2, folders: [local, brew]), stale = !moved.installed
+check("after the app moves, the old link is replaced", stale && moved.place.folder == brew && (try? moved.install()) == true && moved.installed && !tool.installed)
+let alone = CommandLineTool(helper: app1, folders: [local]), quoted = Process(); quoted.executableURL = URL(fileURLWithPath: "/bin/sh"); quoted.arguments = ["-c", alone.script]; try! quoted.run(); quoted.waitUntilExit()
+var broken: NSDictionary?; let compiles = CommandLineTool(helper: app1, folders: ["/nowhere"]).asAdministrator?.compileAndReturnError(&broken) == true
+check("the command it runs with a password is right, even with quotes in the path", alone.installed && compiles && CommandLineTool(helper: app1, folders: ["/nowhere"]).place.password, "\(String(describing: broken))")
+for d in [brew, local] { try! FileManager.default.removeItem(atPath: d + "/fwoop") }; try! "mine".write(toFile: brew + "/fwoop", atomically: true, encoding: .utf8)
+check("something else called fwoop is never replaced", tool.refusal?.contains("already something else") == true && (try? tool.install()) == nil && (try? String(contentsOfFile: brew + "/fwoop", encoding: .utf8)) == "mine")
+try! FileManager.default.removeItem(atPath: brew + "/fwoop")
+
+let suite = "fwoop-test-\(UUID().uuidString)", whole = App(core: Core(helper: two), settings: UserDefaults(suiteName: suite)!, tool: tool), menu = NSMenu()
 func titles(_ m: NSMenu) -> [String] { m.update(); return m.items.filter { !$0.isSeparatorItem }.map { ($0.isEnabled ? "" : "-") + ($0.state == .on ? "✓" : "") + ($0.attributedTitle?.string ?? $0.title) } }
 func built() -> [String] { whole.menuNeedsUpdate(menu); return titles(menu) }
 func under(_ s: String) -> [String] { menu.items.first { ($0.attributedTitle?.string ?? "").hasPrefix(s) }.map { titles($0.submenu!) } ?? [] }
 whole.menuWillOpen(menu); wait { built().contains { $0.contains("●") } }
 let shownMenu = built()
-check("the active computer's actions come first, and it's checked", Array(shownMenu.dropFirst().prefix(5)) == ["Paste", "Write…", "Send Files…", "✓MacBook  ●", "Windows PC   Blocked by macOS"], "\(shownMenu)")
+check("the active computer's actions come first, and it's checked", Array(shownMenu.dropFirst().prefix(5)) == ["Paste from", "Write…", "Send Files…", "✓MacBook  ●", "Windows PC   Blocked by macOS"], "\(shownMenu)")
 check("it only shows shortcuts that work from anywhere", menu.items.filter { !$0.keyEquivalent.isEmpty }.map { $0.keyEquivalent } == ["v", "n"])
 check("the green dot says Reachable to screen readers", menu.items.contains { $0.accessibilityLabel() == "MacBook, Reachable" && $0.toolTip == "Reachable" })
-check("another computer has the same actions, gray if it can't be reached", under("Windows PC") == ["-Paste", "-Write…", "-Send Files…", "Make Active", "Forget…"] && under("MacBook") == ["Forget…"], "\(under("Windows PC")) \(under("MacBook"))")
+check("another computer has the same actions, gray if it can't be reached", under("Windows PC") == ["-Paste from", "-Write…", "-Send Files…", "Make Active", "Forget…"] && under("MacBook") == ["Forget…"], "\(under("Windows PC")) \(under("MacBook"))")
 let far = root.appendingPathComponent("far")
 try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"Old Mac\",\"why\":\"no answer\"},{\"name\":\"Server\",\"ssh\":\"me@server\",\"why\":\"no answer\"}]}'\n".write(to: far, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: far.path)
@@ -224,6 +245,10 @@ check("and keeps counting, also when the menu is opened again", titles(menu).fir
 whole.handle(report(8, 5_000_000, 0))
 whole.handle(["event": "receiving_ended", "id": 7, "from": "MacBook", "problem": NSNull()])
 check("each one leaves when it's done", titles(menu) == ["-Receiving from MacBook: 5 MB"] + quiet, "\(titles(menu))")
+whole.handle(["event": "receiving_paused", "id": 8, "from": "MacBook"])
+check("a dropped connection says it's reconnecting", titles(menu).first == "-Receiving from MacBook: reconnecting, 5 MB", "\(titles(menu))")
+whole.handle(report(8, 6_000_000, 0))
+check("and carries on in the same line", titles(menu) == ["-Receiving from MacBook: 6 MB"] + quiet, "\(titles(menu))")
 whole.handle(["event": "ready"])
 check("and nothing stays behind if the helper restarts", titles(menu) == quiet && !menu.items[0].isSeparatorItem, "\(titles(menu))")
 let moves = Moves(); var labels: [String] = []; moves.onChange = { labels.append(moves.label) }
@@ -233,6 +258,8 @@ step(up, 50, 1000); step(down, 700, 1000)
 moves.update(up, fromCore(["event": "sent", "bytes": 1000])) // The last answer has no total, so it changes nothing.
 moves.end(down); step(up, 1200, 1000); step(up, .max, .max); moves.end(up)
 check("the percentage beside the icon covers everything moving", labels == ["", "", " \u{2007}5%", " 37%", " \u{2007}5%", " 100%", " 100%", ""], "\(labels)")
+let comparing = Moves(), same = comparing.start("Sending to MBP"); comparing.update(same, ["event": "checking"])
+check("comparing says so, with no percentage", same.row.title == "Sending to MBP: comparing" && comparing.label.isEmpty, same.row.title)
 let unsure = Moves(); unsure.update(unsure.start("x"), report(0, 12_000_000, 0))
 check("an older copy that doesn't say the total still shows how much", unsure.label == " 12 MB" && Moves.amount(900_000_000, of: 3_400_000_000) == "900 MB of 3.4 GB", unsure.label)
 let zone = menu.items.first { $0.title == "Drop Zone" }!.submenu!.items
@@ -241,7 +268,7 @@ let needy = ["Allow Local Network…", "Enable One-Step Paste…", "Allow Pastin
 check("a raised hand marks what needs a macOS permission, and nothing else", marked == menu.items.map(\.title).filter(needy.contains) && marked.first == needy[0], "\(marked)")
 let make = menu.items.compactMap(\.submenu).flatMap(\.items).first { $0.title == "Make Active" }!
 NSApp.sendAction(make.action!, to: make.target, from: make)
-check("making it active moves the checkmark and the actions", built().contains("-Paste") && built().contains("✓Windows PC   Blocked by macOS") && under("MacBook").first == "Paste", "\(built())")
+check("making it active moves the checkmark and the actions", built().contains("-Paste from") && built().contains("✓Windows PC   Blocked by macOS") && under("MacBook").first == "Paste from", "\(built())")
 let keeper = computer("e"), choosing = App(core: keeper, settings: UserDefaults(suiteName: suite)!), other = NSMenu(); choosing.menuNeedsUpdate(other)
 let swap = other.items.first { $0.title == "Replace Existing Files" }!, wasOff = swap.state == .off && run(keeper, ["replace"]).0["on"] as? Bool == false
 NSApp.sendAction(swap.action!, to: swap.target, from: swap); wait { swap.state == .on }
@@ -252,6 +279,13 @@ let abouts = [(0, 0), (1, 0), (2, 0), (0, 1), (0, 2)].map { App.about(fromCore([
 check("arrivals say if you had them, or where the old ones went", abouts == ["-", "You already had 1 of these.", "You already have these, so there are no second copies.", "The old one is in the Trash.", "2 old ones are in the Trash."] && App.about([:], count: 1) == nil, "\(abouts)")
 let sents = [(["a"], 0, 0), (["a"], 1, 0), (["a", "b"], 1, 0), (["a", "b"], 1, 2), (["a"], 0, 1), ([], 0, 0)].map { n, had, links in App.sent(fromCore(["names": n, "already": had, "skipped": Array(repeating: "x", count: links)]), to: "MacBook") }.map { "\($0.title): \($0.detail)" }
 check("and so does the computer that sent them", sents == ["Sent to MacBook: a", "MacBook already has it: a", "Sent to MacBook: 2 items. 1 already there.", "Sent to MacBook: 2 items. 1 already there. Skipped 2 links.", "Sent to MacBook: a. Skipped 1 link.", "Sent to MacBook: Text"], "\(sents)")
+let saved = [(3_400_000_000, 3_388_000_000), (500, 400), (9_000_000, 9_000_000)].map { App.sent(fromCore(["names": ["Trip"], "bytes": $0, "reused": $1]), to: "MacBook").detail }
+check("a send that was mostly there already says how little was sent", saved == ["Trip. Only 12 MB had to be sent.", "Trip", "Trip"], "\(saved)")
+check("the menu offers the command line tool until it's installed", built().contains("Install Command Line Tool…") && (try? tool.install()) == true && !built().contains("Install Command Line Tool…"))
+let cutOff = root.appendingPathComponent("cut-off")
+try! "#!/bin/sh\necho '{\"event\":\"progress\",\"bytes\":5,\"total\":10,\"name\":\"a\"}'\n".write(to: cutOff, atomically: true, encoding: .utf8)
+try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cutOff.path)
+check("a send that stops halfway isn't called a success", run(Core(helper: cutOff), ["send"]).1 == "Fwoop stopped unexpectedly")
 whole.menuDidClose(menu); UserDefaults.standard.removePersistentDomain(forName: suite)
 
 // The menu bar icon

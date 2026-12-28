@@ -18,7 +18,7 @@ pub fn numbered(name: &str) -> impl Iterator<Item = String> + '_ {
     std::iter::once(name.to_string()).chain((2u64..).map(move |n| format!("{stem} {n}{ext}")))
 }
 
-fn taken(p: &Path) -> bool {
+pub fn taken(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok()
 }
 
@@ -36,12 +36,14 @@ pub enum Landing {
     Replaced(PathBuf),
 }
 
-/// Moves something that has fully arrived into its folder. Stops looking for an exact copy at `until`,
-/// because the other computer is waiting to hear that everything arrived.
-pub fn land(from: &Path, dest: &Path, name: &str, replace: bool, until: Instant) -> Result<Landing> {
-    let old = numbered(name).map(|n| dest.join(n)).take_while(|p| taken(p));
-    if let Some(p) = old.take(if replace { 1 } else { usize::MAX }).find(|p| same(from, p, until)) {
-        return Ok(Landing::Already(p));
+/// Moves something that has fully arrived into its folder. With `look`, checks for an exact copy first, but only
+/// until then, because the other computer is waiting to hear that everything arrived.
+pub fn land(from: &Path, dest: &Path, name: &str, replace: bool, look: Option<Instant>) -> Result<Landing> {
+    if let Some(until) = look {
+        let old = numbered(name).map(|n| dest.join(n)).take_while(|p| taken(p));
+        if let Some(p) = old.take(if replace { 1 } else { usize::MAX }).find(|p| same(from, p, until)) {
+            return Ok(Landing::Already(p));
+        }
     }
     let first = dest.join(name);
     // If the old one can't go to the Trash, both stay.
@@ -59,7 +61,7 @@ fn same_kind(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn runnable(m: &Metadata) -> bool {
+pub fn runnable(m: &Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -70,6 +72,21 @@ fn runnable(m: &Metadata) -> bool {
         let _ = m;
         false
     }
+}
+
+/// How many things something is made of, counting itself and leaving out files like .DS_Store.
+pub fn count(p: &Path) -> Option<usize> {
+    if !fs::symlink_metadata(p).ok()?.is_dir() {
+        return Some(1);
+    }
+    let mut n = 1;
+    for e in fs::read_dir(p).ok()? {
+        let e = e.ok()?;
+        if !e.file_name().to_str().is_some_and(is_junk) {
+            n += count(&e.path())?;
+        }
+    }
+    Some(n)
 }
 
 /// Whether two files or folders hold exactly the same things. When in doubt, no.
@@ -136,7 +153,7 @@ mod tests {
         let soon = || Instant::now() + Duration::from_secs(20);
         let arrive = |text: &str, until| {
             fs::write(new.join("a.txt"), text).unwrap();
-            land(&new.join("a.txt"), &dest, "a.txt", false, until).unwrap()
+            land(&new.join("a.txt"), &dest, "a.txt", false, Some(until)).unwrap()
         };
         assert_eq!(arrive("one", soon()), Landing::New(dest.join("a.txt")));
         assert_eq!(arrive("one", soon()), Landing::Already(dest.join("a.txt")));
@@ -151,7 +168,7 @@ mod tests {
         let trip = |text: &str| {
             let _ = fs::remove_dir_all(new.join("Trip"));
             folder(&new.join("Trip"), text);
-            land(&new.join("Trip"), &dest, "Trip", false, soon()).unwrap()
+            land(&new.join("Trip"), &dest, "Trip", false, Some(soon())).unwrap()
         };
         assert_eq!(trip("x"), Landing::New(dest.join("Trip")));
         fs::write(dest.join("Trip/.DS_Store"), "Finder adds these").unwrap();
@@ -164,7 +181,7 @@ mod tests {
             fs::write(root.join("target"), "same").unwrap();
             std::os::unix::fs::symlink(root.join("target"), dest.join("link")).unwrap();
             fs::write(new.join("link"), "same").unwrap();
-            assert_eq!(land(&new.join("link"), &dest, "link", true, soon()).unwrap(), Landing::New(dest.join("link 2")));
+            assert_eq!(land(&new.join("link"), &dest, "link", true, Some(soon())).unwrap(), Landing::New(dest.join("link 2")));
             assert!(fs::symlink_metadata(dest.join("link")).unwrap().is_symlink());
         }
         fs::remove_dir_all(&root).unwrap();

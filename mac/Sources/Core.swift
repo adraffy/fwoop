@@ -91,7 +91,8 @@ final class Core {
         let pipe = input.map { _ in Pipe() }
         do {
             let p = try launch([args[0], "--json"] + args.dropFirst(), input: pipe, line: { last = $0; event($0) }) {
-                if last["event"] as? String == "error" || last.isEmpty {
+                // If the last thing it said is how far it got, it never finished.
+                if last.isEmpty || ["error", "progress", "checking", "waiting"].contains(last["event"] as? String ?? "") {
                     done(.failure(Problem(message: last["message"] as? String ?? "Fwoop stopped unexpectedly")))
                 } else {
                     done(.success(last))

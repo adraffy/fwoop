@@ -33,7 +33,7 @@ class Computer:
     def __init__(self, name):
         self.name, self.home, self.port = name, T / name, free_port()
         self.trash = T / f"{name}-trash"; self.trash.mkdir()     # so your real Trash is left alone
-        self.env = {**os.environ, "FWOOP_HOME": str(self.home), "FWOOP_PORT": str(self.port), "FWOOP_FIND_PORT": str(FIND), "FWOOP_TRASH": str(self.trash)}
+        self.env = {**os.environ, "FWOOP_HOME": str(self.home), "FWOOP_PORT": str(self.port), "FWOOP_FIND_PORT": str(FIND), "FWOOP_TRASH": str(self.trash), "FWOOP_RETRY_SECONDS": "2"}
         self.clip, self.events, self.p = {}, [], None
         self.run("name", name)
     def run(self, *a, input=None, env={}, cwd=None):
@@ -218,14 +218,22 @@ try:
 
         # Listen in on a real transfer through a tap in the middle.
         tap = socket.create_server(("127.0.0.1", 0)); wire = bytearray(); flip = {"on": False}
+        # Drops the connection after so many bytes one way, a number of times. Or stalls it, as when Wi-Fi vanishes.
+        cut = {"times": 0, "after": 0, "up": True, "stall": False}
         def relay():
             while True:
-                c, _ = tap.accept(); s = socket.create_connection(("127.0.0.1", b.port))
+                c, _ = tap.accept()
+                try: s = socket.create_connection(("127.0.0.1", b.port))
+                except OSError: c.close(); continue
                 def go(x, y, up):
                     total = 0
                     try:
                         while d := x.recv(65536):
-                            wire.extend(d); d = bytearray(d)
+                            if up == cut["up"] and cut["times"] and total > cut["after"]:
+                                if cut["stall"]: time.sleep(3)
+                                cut["times"] -= 1; cut["after"] = cut.get("then", cut["after"]); break
+                            if len(wire) < 10_000_000: wire.extend(d)
+                            d = bytearray(d)
                             if flip["on"] and up and total > 200_000: d[len(d) // 2] ^= 1; flip["on"] = False
                             total += len(d); y.sendall(d)
                     except OSError: pass
@@ -239,9 +247,43 @@ try:
         keys = [bytes.fromhex(json.loads((x.home / "identity.json").read_text())["public"]) for x in (a, b)]
         check("an eavesdropper sees no content, names or keys", len(wire) > 3000 and not any(x in wire for x in [b"FIND-ME", b"marker-name", b"mini", b"book", *keys]), f"{len(wire)} bytes captured")
         big = src / "big.bin"; big.write_bytes(os.urandom(5_000_000)); (b.inbox / "big.bin").write_text("old"); before = tree(b.inbox), tree(b.trash); flip["on"] = True; through()
-        r = a.json("send", big); time.sleep(0.3)
-        check("the app hears that it didn't finish", any(e["event"] == "receiving_ended" and e["problem"] for e in b.events), str(b.events[-1]))
-        check("a tampered transfer is thrown away", r["event"] == "error" and not flip["on"] and (tree(b.inbox), tree(b.trash)) == before, r.get("message"))
+        unfinished = lambda: json.loads(p.read_text()) if (p := b.home / "unfinished.json").exists() else {}
+        cut.update(times=99, after=1_000_000)
+        r = a.json("send", big); gone = wait(lambda: any(e["event"] == "receiving_ended" and e["problem"] for e in b.events))
+        check("the app hears that it didn't finish", gone, str(b.events[-1]))
+        check("if it keeps dropping, it says so and leaves nothing", r["event"] == "error" and (tree(b.inbox), tree(b.trash)) == before and unfinished() == {}, r.get("message"))
+        cut.update(times=0); flip["on"] = True; through(); r = a.json("send", big)
+        check("a tampered part is thrown away, and sent again", not flip["on"] and r["event"] == "sent" and (b.inbox / "big.bin").read_bytes() == big.read_bytes() and tree(b.trash).keys() - before[1].keys() == {"big.bin"}, str(r)[:200])
+
+        # Dropped connections.
+        def events(kind): return [e for e in b.events if e["event"] == kind]
+        hidden = lambda d=b.inbox: list(d.glob(".fwoop-*"))
+        def said(c, *args, **k): return [json.loads(l) for l in c.run(*args, "--json", **k).stdout.splitlines()]
+        film = src / "film.mov"; film.write_bytes(os.urandom(60_000_000)); size = 60_000_000
+        cut.update(times=2, after=20_000_000); through(); arrived = len(events("received")); out = said(a, "send", film); r = out[-1]
+        check("a transfer that drops twice finishes by itself", r["event"] == "sent" and cut["times"] == 0 and (b.inbox / "film.mov").read_bytes() == film.read_bytes(), str(r)[:200])
+        check("and carries on from where it was", size * 0.6 < r["reused"] < size, f"{r['reused'] / 1e6:.0f} of {size / 1e6:.0f} MB kept")
+        check("the sender says it's reconnecting", [e["event"] for e in out if e["event"] in ("waiting", "checking")] == ["checking", "waiting", "checking", "waiting", "checking"], str([e["event"] for e in out]))
+        time.sleep(0.2); check("the other app sees one transfer, and hears once", len(events("received")) == arrived + 1 and len(events("receiving_paused")) >= 2 and len({e["id"] for e in events("receiving") if e["name"] == "film.mov"}) <= 1)
+        check("nothing is left over", not hidden() and unfinished() == {})
+
+        film.write_bytes(os.urandom(size)); b.run("replace", "off"); cut.update(times=1, stall=True); through()
+        p = subprocess.Popen([BIN, "send", str(film), "--json"], env=a.env, stdout=subprocess.PIPE, text=True); procs.append(p)
+        wait(lambda: any(f.stat().st_size > 15_000_000 for f in b.inbox.glob(".fwoop-*/files/*")), 10); b.p.kill(); b.p.wait(5)
+        r = json.loads(p.communicate(timeout=30)[0].splitlines()[-1])
+        check("if the other computer goes away, it says how to carry on", r["event"] == "error" and "carry on" in r["message"] and len(hidden()) == 1 and not (b.inbox / "film 2.mov").exists(), r.get("message"))
+        cut.update(times=0, stall=False); b.events.clear(); b.serve(); time.sleep(0.2); r = a.json("send", film)
+        check("sending it again later carries on, even after a restart there", r["event"] == "sent" and r["reused"] > 10_000_000 and (b.inbox / "film 2.mov").read_bytes() == film.read_bytes() and not hidden(), str(r)[:200])
+
+        film.write_bytes(os.urandom(size)); b.clip = {"files": [str(film)]}; b.events.clear(); cut.update(times=2, after=20_000_000, up=False); through()
+        r = said(a, "paste", here)[-1]
+        check("a paste that drops carries on too", r["event"] == "pasted" and r["reused"] > size * 0.6 and (here / "film.mov").read_bytes() == film.read_bytes() and not hidden(here), str(r)[:200])
+        check("without asking for the clipboard again", len(events("clipboard_wanted")) == 1 and cut["times"] == 0)
+
+        cut.update(times=99, up=True, then=0); film.write_bytes(os.urandom(size)); through(); a.json("send", film); left = hidden()
+        b.stop(); b.env["FWOOP_KEEP_SECONDS"] = "1"; time.sleep(1.1); b.events.clear(); b.serve(); swept = wait(lambda: not hidden())
+        check("what nobody carries on with is cleaned up", len(left) == 1 and swept and unfinished() == {}, f"{len(left)} left, then {len(hidden())}")
+        cut.update(times=0)
 
     if PART in ("ssh", "speed"):
         d = T / "ssh"; d.mkdir(mode=0o700); port = free_port()
@@ -270,6 +312,19 @@ try:
         check("an exact copy over SSH isn't added twice", r.get("already") == 1 and not (b.inbox / "one 2.txt").exists() and wait(lambda: any(e.get("already") == 1 for e in b.events[seen:])), str(r)[:160])
         c.json("send", "--clipboard", "--via", "ssh", input="via ssh", env=ssh)
         check("text reaches the other clipboard over SSH", wait(lambda: any(e.get("text") == "via ssh" for e in b.events)))
+        film = src / "film.mov"
+        def drop(where, *args):
+            """Ends the SSH program partway through, as when a connection dies."""
+            film.write_bytes(os.urandom(200_000_000))
+            p = subprocess.Popen([BIN, *map(str, args), "--via", "ssh", "--json"], env={**c.env, **ssh}, stdout=subprocess.PIPE, text=True); procs.append(p)
+            wait(lambda: any(f.stat().st_size > 40_000_000 for f in where.glob(".fwoop-*/files/*")), 20)
+            cut = subprocess.run(["pkill", "-P", str(p.pid)]).returncode == 0
+            return cut, [json.loads(l) for l in p.communicate(timeout=60)[0].splitlines()]
+        same = lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).digest() == hashlib.sha256(film.read_bytes()).digest()
+        cut, out = drop(b.inbox, "send", film); r = out[-1]
+        check("a send over SSH carries on after a drop", cut and r["event"] == "sent" and r["reused"] > 30_000_000 and {"event": "waiting"} in out and same(b.inbox / "film.mov") and not list(b.inbox.glob(".fwoop-*")), str(r)[:200])
+        b.clip = {"files": [str(film)]}; b.events.clear(); cut, out = drop(here, "paste", here); r = out[-1]
+        check("and so does a paste", cut and r["event"] == "pasted" and r["reused"] > 30_000_000 and same(here / "film.mov") and sum(e["event"] == "clipboard_wanted" for e in b.events) == 1, str(r)[:200])
         r = c.json("send", src / "one.txt", env=ssh)
         check("the same pairing also works over LAN", r.get("via") == "LAN", str(r)[:160])
         r = c.json("pair", "--ssh", "-oProxyCommand=touch /tmp/x", env=ssh); check("a host can't smuggle in SSH options", "valid" in r.get("message", ""))
@@ -281,16 +336,22 @@ try:
             blk = os.urandom(1 << 20)
             for _ in range(300): fh.write(blk)
         for via in ("lan", "ssh"):
+            (b.inbox / "huge.bin").unlink(missing_ok=True)
             out = [json.loads(l) for l in c.run("send", huge, "--via", via, "--json", env=ssh).stdout.splitlines()]; r = out[-1]
             steps = [(e["bytes"], e["total"], e["name"]) for e in out if e["event"] == "progress"]
             check(f"the sender can follow it over {via}", steps and steps == sorted(steps) and all(0 < n < t == 300 << 20 and w == "huge.bin" for n, t, w in steps), f"{len(steps)} reports")
             check(f"300 MB over {via}", r.get("bytes") == 300 << 20, f"{(300 << 20) / 1e6 / (r['ms'] / 1000):.0f} MB/s" if "ms" in r else str(r)[:160])
+        r = c.json("send", huge); check("sending the same 300 MB again only compares it", r["reused"] == 300 << 20 and r["already"] == 1, f"{r['ms']} ms")
         steps = [(e["bytes"], e["total"], e["name"]) for e in b.events if e["event"] == "receiving"]
-        check("the receiving app can follow it too", steps and all(0 < n < t == 300 << 20 and w == "huge.bin" for n, t, w in steps), f"{len(steps)} reports")
+        check("the receiving app can follow it too", steps and all(0 < n <= t == 300 << 20 and w == "huge.bin" for n, t, w in steps), f"{len(steps)} reports")
     if PART == "many":
         many = T / "many"; many.mkdir()
         for i in range(5000): (many / f"{i}.txt").write_text(str(i))
         r = a.json("send", many); check("5,000 small files", r.get("files") == 5000 and tree(b.inbox / "many") == tree(many), f"{r.get('ms')} ms")
+        (many / "7.txt").write_text("x"); (many / "new.txt").write_text("new"); r = a.json("send", many)
+        check("after changing one and adding one, only those are sent", r["bytes"] - r["reused"] == 4 and tree(b.inbox / "many 2") == tree(many), f"{r.get('ms')} ms")
+        b.run("replace", "on"); (many / "8.txt").unlink(); r = a.json("send", many)
+        check("and with Replace on, the folder is brought up to date", r["bytes"] - r["reused"] == 4 and tree(b.inbox / "many") == tree(many) and len(tree(b.trash / "many")) == 5000, f"{r.get('ms')} ms")
         check("no leftovers", not list(b.inbox.glob(".fwoop-*")))
 finally:
     for p in procs:

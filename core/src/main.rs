@@ -2,9 +2,11 @@ mod config;
 mod lan;
 mod land;
 mod pair;
+mod receive;
 mod secure;
 mod serve;
 mod ssh;
+mod staging;
 mod wire;
 
 use anyhow::{anyhow, bail, Result};
@@ -13,8 +15,9 @@ use pair::Showing;
 use serde_json::json;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::time::Instant;
-use wire::{Conn, Msg, Payload};
+use std::time::{Duration, Instant};
+use receive::{receive, Target, KEEP_FROM};
+use wire::{Conn, Lost, Msg, Payload, Progress, Refused, Sent, VERSION};
 
 const HELP: &str = "fwoop: send files, folders and text straight to your other computers
 
@@ -38,6 +41,8 @@ Options for send and paste:
   --to NAME, --from NAME           which computer (not needed when only one is paired)
   --via lan|ssh                    use only this connection (default: LAN, then SSH)
   --json                           machine-readable output
+
+If the connection drops, a transfer tries to carry on by itself. If it stops, run the same command again.
 ";
 
 struct Args {
@@ -131,6 +136,93 @@ fn stdin_text() -> Result<String> {
     Ok(s)
 }
 
+/// Follows a transfer across connections, and decides whether to try once more after one drops.
+struct Retry {
+    json: bool,
+    tick: Box<dyn FnMut(Progress)>,
+    /// When something last got further than before.
+    moved: Instant,
+    best: u64,
+    total: u64,
+    id: String,
+    /// The other side has answered the list, so it isn't too old for one.
+    answered: bool,
+    tries: u32,
+}
+
+impl Retry {
+    fn new(json: bool) -> Retry {
+        let tick = Box::new(serve::ticker(json));
+        Retry { json, tick, moved: Instant::now(), best: 0, total: 0, id: String::new(), answered: false, tries: 0 }
+    }
+
+    fn hear(&mut self, p: Progress) {
+        self.total = p.total;
+        self.id = p.id.to_string();
+        self.answered |= !p.checking;
+        if p.bytes > self.best {
+            self.best = p.bytes;
+            self.moved = Instant::now();
+        }
+        (self.tick)(p)
+    }
+
+    /// Waits a moment and says yes, unless nothing has got through for too long. Only a transfer with a list
+    /// can carry on without sending something twice.
+    fn again(&mut self, e: &anyhow::Error) -> bool {
+        if self.id.is_empty() || self.moved.elapsed() > serve::patience() {
+            return false;
+        }
+        if self.json {
+            serve::emit(json!({"event": "waiting"}));
+        } else {
+            eprintln!("{e:#}. Trying again...");
+        }
+        std::thread::sleep(Duration::from_millis((250 << self.tries.min(5)).min(5000)));
+        self.tries += 1;
+        true
+    }
+
+    fn gave_up(&self, e: anyhow::Error, name: &str, next: &str) -> anyhow::Error {
+        if self.tries == 0 || e.downcast_ref::<Lost>().is_some_and(|l| l.file) {
+            return e;
+        }
+        let carry_on = if self.total >= KEEP_FROM { next } else { "" };
+        anyhow!("lost the connection to {name}{carry_on}")
+    }
+}
+
+/// Sends everything over one connection. Returns what was sent, its names there, and how many it already had.
+fn push(c: &mut dyn Conn, p: &Payload, v: u32, me: &str, retry: &mut Retry) -> Result<(Sent, Vec<String>, u64)> {
+    wire::send(c, &Msg::Push { v })?;
+    let sent = wire::send_payload(c, p, v, me, &mut |p| retry.hear(p));
+    if let Err(e) = &sent {
+        if !e.is::<Lost>() && !e.is::<Refused>() {
+            // Something here went wrong. Tell the other side, so it doesn't wait for the rest.
+            let _ = wire::send(c, &Msg::Error { msg: "it stopped on the other side".into() }).and_then(|_| wire::flush(c));
+        }
+        if !e.downcast_ref::<Lost>().is_some_and(|l| !l.silent) {
+            return sent.map(|s| (s, vec![], 0));
+        }
+    }
+    // If the other side gave up (a full disk, say), its reason beats our "connection closed".
+    match (sent, wire::next(c)) {
+        (_, Err(e)) if e.is::<Refused>() => Err(e),
+        (Err(e), _) | (_, Err(e)) => Err(e),
+        (Ok(s), Ok(Msg::Done { names, already })) => Ok((s, names, already)),
+        _ => bail!("unexpected answer"),
+    }
+}
+
+fn version_of(home: &Home, peer: &Peer, via: Option<&str>) -> Option<u32> {
+    let (mut c, _) = reach(home, peer, via, false).ok()?;
+    wire::send(&mut *c, &Msg::Ping).and_then(|_| wire::flush(&mut *c)).ok()?;
+    match wire::next(&mut *c) {
+        Ok(Msg::Pong { v, .. }) => Some(v),
+        _ => None,
+    }
+}
+
 fn send(home: &Home, a: &Args) -> Result<()> {
     let payload = if a.clipboard {
         Payload::Text(stdin_text()?)
@@ -149,24 +241,40 @@ fn send(home: &Home, a: &Args) -> Result<()> {
     };
     let peer = home.pick(a.to.as_deref())?;
     let start = Instant::now();
-    let (mut c, via) = reach(home, &peer, a.via.as_deref(), !a.json)?;
-    wire::send(&mut *c, &Msg::Push)?;
-    let sent = wire::send_payload(&mut *c, &payload, &mut serve::ticker(a.json, json!({"event": "progress"})));
-    // If the other side gave up (a full disk, say), its reason beats our "connection closed".
-    let reply = wire::recv::<Msg>(&mut *c);
-    let (sent, names, already) = match (sent, reply) {
-        (_, Ok(Msg::Error { msg })) => bail!("{}: {msg}", peer.name),
-        (Err(e), _) => return Err(e),
-        (Ok(s), Ok(Msg::Done { names, already })) => (s, names, already),
-        (_, Err(e)) => return Err(e),
-        _ => bail!("unexpected answer"),
+    let (me, via) = (home.identity()?.public, a.via.as_deref());
+    let files = matches!(payload, Payload::Files(_));
+    let (mut retry, mut v) = (Retry::new(a.json), VERSION);
+    let later = "; send it again to carry on from there";
+    let (sent, names, mut already, via) = loop {
+        let (mut c, how) = match reach(home, &peer, via, !a.json) {
+            Ok(c) => c,
+            Err(e) if retry.tries > 0 && retry.again(&e) => continue,
+            Err(e) => return Err(retry.gave_up(e, &peer.name, later)),
+        };
+        match push(&mut *c, &payload, v, &me, &mut retry) {
+            Ok((sent, names, already)) => break (sent, names, already, how),
+            Err(e) => match e.downcast_ref::<Refused>() {
+                Some(r) if r.too_old() && v > 0 => v = 0,
+                Some(r) => bail!("{}: {r}", peer.name),
+                // With a long list, an older copy can hang up before we hear why.
+                None if v > 0 && files && !retry.answered && e.is::<Lost>() && version_of(home, &peer, via) == Some(0) => v = 0,
+                None if v > 0 && e.is::<Lost>() && retry.again(&e) => {}
+                None => return Err(retry.gave_up(e, &peer.name, later)),
+            },
+        }
     };
+    if retry.tries > 0 && sent.reused == sent.bytes {
+        already = 0; // It all arrived the first time, and only the answer got lost.
+    }
     let ms = start.elapsed().as_millis() as u64;
     if a.json {
         serve::emit(json!({"event": "sent", "to": peer.name, "via": via, "files": sent.files,
-            "bytes": sent.bytes, "names": names, "already": already, "skipped": sent.skipped, "ms": ms}));
+            "bytes": sent.bytes, "reused": sent.reused, "names": names, "already": already, "skipped": sent.skipped, "ms": ms}));
     } else {
         println!("Sent to {} over {via}: {} file(s), {} in {:.1}s", peer.name, sent.files, human(sent.bytes), ms as f64 / 1000.0);
+        if sent.reused > 0 {
+            println!("{} of that was already there, so it wasn't sent", human(sent.reused));
+        }
         if already > 0 {
             println!("{already} already there, so not added again");
         }
@@ -183,13 +291,28 @@ fn paste(home: &Home, a: &Args) -> Result<()> {
     if !dest.is_dir() {
         bail!("{} isn't a folder", dest.display());
     }
-    let (mut c, via) = reach(home, &peer, a.via.as_deref(), !a.json)?;
-    wire::send(&mut *c, &Msg::Pull)?;
-    c.flush()?;
-    let got = wire::receive_payload(&mut *c, &dest, home.settings()?.replace, &mut serve::ticker(a.json, json!({"event": "progress"}))).map_err(|e| anyhow!("{}: {e:#}", peer.name))?;
+    let (replace, mut retry) = (home.settings()?.replace, Retry::new(a.json));
+    let (got, via) = loop {
+        let (mut c, how) = match reach(home, &peer, a.via.as_deref(), !a.json) {
+            Ok(c) => c,
+            Err(e) if retry.tries > 0 && retry.again(&e) => continue,
+            Err(e) => return Err(retry.gave_up(e, &peer.name, "")),
+        };
+        let expect = (!retry.id.is_empty()).then(|| retry.id.clone());
+        let to = Target { home, dest: &dest, replace, expect: expect.as_deref() };
+        let got = wire::send(&mut *c, &Msg::Pull { v: VERSION, again: expect.clone() })
+            .and_then(|_| wire::flush(&mut *c))
+            .and_then(|_| receive(&mut *c, &to, &mut |p| retry.hear(p)));
+        match got {
+            Ok(got) => break (got, how),
+            Err(e) if e.is::<Lost>() && retry.again(&e) => {}
+            Err(e) if e.is::<Lost>() && retry.tries > 0 => return Err(retry.gave_up(e, &peer.name, "")),
+            Err(e) => bail!("{}: {e:#}", peer.name),
+        }
+    };
     if a.json {
         serve::emit(json!({"event": "pasted", "from": peer.name, "via": via, "paths": got.paths,
-            "text": got.text, "bytes": got.bytes, "already": got.already, "replaced": got.replaced}));
+            "text": got.text, "bytes": got.bytes, "reused": got.reused, "already": got.already, "replaced": got.replaced}));
     } else if let Some(t) = got.text {
         print!("{t}");
         std::io::stdout().flush()?;

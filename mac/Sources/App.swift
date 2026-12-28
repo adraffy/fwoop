@@ -3,7 +3,7 @@ import Carbon.HIToolbox
 import ServiceManagement
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
-    private let core: Core, settings: UserDefaults
+    private let core: Core, settings: UserDefaults, tool: CommandLineTool
     private lazy var computers = Computers(core: core)
     private lazy var pairing = PairWindow(core: core)
     private let toast = Toast(), tiles = Tiles(), pane = PastePane(), moves = Moves()
@@ -24,8 +24,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         set { settings.set(newValue, forKey: "favourite") }
     }
 
-    init(core: Core = Core(helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/fwoop")), settings: UserDefaults = .standard) {
+    init(core: Core = Core(helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/fwoop")), settings: UserDefaults = .standard, tool: CommandLineTool = CommandLineTool()) {
         self.core = core
+        self.tool = tool
         self.settings = settings
         super.init()
     }
@@ -87,6 +88,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         case "receiving":
             guard let id = e["id"] as? Int else { return }
             moves.update(moves.arriving(id) ?? moves.start("Receiving from \(from)", id: id), e)
+        case "receiving_paused":
+            // The other computer keeps trying for a while, and then this ends or carries on.
+            if let id = e["id"] as? Int, let move = moves.arriving(id) { moves.update(move, e) }
         case "receiving_ended":
             // Something small never showed up here, so there's nothing to take away.
             guard let id = e["id"] as? Int, let move = moves.arriving(id) else { return }
@@ -125,9 +129,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         let names = j["names"] as? [String] ?? []
         let what = names.isEmpty ? "Text" : names.count == 1 ? names[0] : "\(names.count) items"
         let nothingNew = already > 0 && already == names.count
-        return (nothingNew ? "\(name) already has it" : "Sent to \(name)", what
-            + (already > 0 && !nothingNew ? ". \(already) already there." : "")
-            + (skipped == 0 ? "" : "\(already > 0 && !nothingNew ? "" : ".") Skipped \(skipped) link\(skipped == 1 ? "" : "s")."))
+        let bytes = j["bytes"] as? Int64 ?? 0, reused = j["reused"] as? Int64 ?? 0
+        var more: [String] = []
+        if already > 0, !nothingNew { more.append("\(already) already there.") }
+        // Worth saying when it saved some waiting.
+        if reused >= 1_000_000, reused < bytes { more.append("Only \(Moves.size(bytes - reused)) had to be sent.") }
+        if skipped > 0 { more.append("Skipped \(skipped) link\(skipped == 1 ? "" : "s").") }
+        return (nothingNew ? "\(name) already has it" : "Sent to \(name)", ([what + (more.isEmpty ? "" : ".")] + more).joined(separator: " "))
     }
 
     /// Finds out where received files really go. With nothing paired there's no need for macOS to ask yet.
@@ -282,7 +290,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         /// or the submenu they're in, says which computer they're for.
         func addActions(_ name: String, to m: NSMenu? = nil) {
             let first = m == nil
-            add("Paste", #selector(pasteFrom(_:)), key: first ? "v" : "", mods: first ? [.control, .option] : [], value: name, to: m)
+            add("Paste from", #selector(pasteFrom(_:)), key: first ? "v" : "", mods: first ? [.control, .option] : [], value: name, to: m)
             add("Write…", #selector(writeTo(_:)), key: first ? "n" : "", mods: first ? [.control, .option] : [], value: name, to: m)
             add("Send Files…", #selector(chooseFiles(_:)), value: name, to: m)
         }
@@ -313,6 +321,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         menu.addItem(.separator())
         if !peers.isEmpty, !AutoPaste.allowed { addPermission("Enable One-Step Paste…", #selector(allowAutoPaste)) }
         if !Clipboard.allowed { addPermission("Allow Pasting From Here…", #selector(allowClipboard)) }
+        if !tool.installed { add("Install Command Line Tool…", #selector(installTool)) }
         add("Show Files", #selector(openInbox))
         add("Change Folder…", #selector(chooseInbox))
         add("Replace Existing Files", #selector(toggleReplacing))
@@ -416,6 +425,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         AutoPaste.ask { [weak self] in
             self?.toast.show("One-step paste is on", "Press Control-Option-V to paste from your other computer.")
         }
+    }
+
+    @objc private func installTool() {
+        if let why = tool.refusal { return toast.show("Can't install it", why, symbol: "exclamationmark.triangle", seconds: 10) }
+        let place = tool.place
+        let a = alert("Install the fwoop command", "You can then type fwoop in Terminal to send, paste and pair, with the same paired computers as this app. It's a link to this app in \(place.folder), so it's always the same version.\(place.password ? " macOS asks for your password, because that folder is protected." : "")", "Install")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            guard try tool.install() else { return }
+            toast.show("Type fwoop in Terminal", "macOS may ask to let Terminal use the local network the first time.", symbol: "terminal", seconds: 10)
+        } catch { toast.show("Couldn't install it", error.localizedDescription, symbol: "exclamationmark.triangle", seconds: 10) }
     }
 
     @objc private func pairComputer() { pairing.show() }
