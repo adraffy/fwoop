@@ -312,6 +312,29 @@ _ = run(mine, ["forget", "Guest"]); wait { watching.icon.look == .alone }
 check("and so does forgetting", watching.icon.look == .alone && rows().contains("-Not Paired Yet") && told.said.count == 1, "\(watching.icon.look) \(rows())")
 mine.stop()
 
+// Updates. A stand-in answers for GitHub, so nothing here uses the internet.
+var questions: [URLRequest] = [], reply: ((Data?, URLResponse?, Error?) -> Void)?
+let news = SilentToast(), dated = App(core: Core(helper: two), settings: UserDefaults(suiteName: suite)!, tool: tool, toast: news, updates: Updates(mine: "0.9.0", fetch: { questions.append($0); reply = $1 })), datedMenu = NSMenu()
+var offers: [String] = []; dated.offer = { offers.append("\($0) over \($1)") }
+func updateItem() -> NSMenuItem { dated.menuNeedsUpdate(datedMenu); return datedMenu.items.first { $0.title.contains("Updates") }! }
+func chooseUpdate(_ status: Int, _ body: String, _ error: Error? = nil) {
+    let i = updateItem(), before = news.said.count + offers.count
+    NSApp.sendAction(i.action!, to: i.target, from: i)
+    reply?(error == nil ? Data(body.utf8) : nil, HTTPURLResponse(url: Updates.question, statusCode: status, httpVersion: nil, headerFields: nil), error)
+    wait { news.said.count + offers.count > before }
+}
+dated.menuWillOpen(datedMenu); _ = updateItem(); wait(0.3) { false }; dated.menuDidClose(datedMenu)
+check("Fwoop never asks about updates by itself", questions.isEmpty)
+let pick = updateItem(); NSApp.sendAction(pick.action!, to: pick.target, from: pick)
+let during = updateItem(); check("the menu says when it's checking, and can't ask twice", during.title == "Checking for Updates" && during.action == nil && questions.count == 1)
+reply?(Data(#"{"tag_name":"v0.10.0","html_url":"https://example.com/bad"}"#.utf8), HTTPURLResponse(url: Updates.question, statusCode: 200, httpVersion: nil, headerFields: nil), nil); wait { !offers.isEmpty }
+check("a newer version is offered, with nothing about you in the question", offers == ["0.10.0 over 0.9.0"] && news.said.isEmpty && updateItem().title == "Check for Updates" && questions[0].url == Updates.question && questions[0].value(forHTTPHeaderField: "User-Agent") == "Fwoop" && questions[0].httpBody == nil, "\(offers)")
+for tag in ["v0.9.0", "v0.8.12"] { chooseUpdate(200, "{\"tag_name\":\"\(tag)\"}") }
+check("the same or an older version is up to date", news.said == ["Fwoop is up to date", "Fwoop is up to date"] && offers.count == 1, "\(news.said)")
+news.said = []; chooseUpdate(200, "<html>"); chooseUpdate(200, #"{"tag_name":"v9; rm"}"#); chooseUpdate(403, "{}"); chooseUpdate(500, ""); chooseUpdate(0, "", URLError(.notConnectedToInternet))
+check("being offline or a bad answer says so, and never offers anything", news.said == Array(repeating: "Couldn't check for updates", count: 5) && offers.count == 1, "\(news.said)")
+check("only real version numbers count", Updates.numbers("v1.20.3")! == [1, 20, 3] && ["", "v1", "1.2", "1.2.3.4", "1.2.x", "1..3", "1.2.-3", "vv1.2.3", "1.2.3-beta", "1.2.99999999999"].allSatisfy { Updates.numbers($0) == nil })
+
 // Sounds. Nothing here plays one for real: a stand-in writes down which it would be.
 let clips = Sounds.load(from: URL(fileURLWithPath: args[3]))
 check("both sounds load, and are short", clips.count == 2 && clips.values.allSatisfy { $0.duration > 0.1 && $0.duration < 0.3 }, "\(clips.mapValues(\.duration))")

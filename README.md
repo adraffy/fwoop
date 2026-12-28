@@ -58,6 +58,8 @@ Computers that are also set up for SSH stay usable. A note that doesn't send com
 If macOS won't let Fwoop use Downloads, files go to a `Fwoop` folder in your home folder instead. That's
 normal for files sent over SSH, because macOS usually keeps SSH logins out of Downloads.
 
+To see if there's a newer version, choose **Check for Updates**. If there is one, it offers to open the download page.
+
 ## Command line
 Choose **Install Command Line Tool** to use `fwoop` in Terminal, with the same paired computers as the app:
 
@@ -81,6 +83,8 @@ be able to log in with a key. Fwoop tries the local network first, then SSH.
 - The pairing code works once, for 3 minutes, and stops after 5 wrong tries.
 - Searching the network sends random-looking data, not names or keys. Someone on the same network
   can still tell that Fwoop is running.
+- Fwoop contacts the internet only when you choose **Check for Updates**, which asks GitHub for the newest version. It
+  never checks by itself.
 - Paired computers can read your clipboard and send you files without asking. Only pair your own.
 - When a paired computer sends something, it learns which of those files are already in your folder for received files.
 - Nobody has independently reviewed this code.

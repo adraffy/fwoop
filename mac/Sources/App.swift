@@ -3,7 +3,7 @@ import Carbon.HIToolbox
 import ServiceManagement
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
-    private let core: Core, settings: UserDefaults, tool: CommandLineTool, toast: Toast, sounds: Sounds
+    private let core: Core, settings: UserDefaults, tool: CommandLineTool, toast: Toast, sounds: Sounds, updates: Updates
     private lazy var computers = Computers(core: core)
     private lazy var pairing = PairWindow(core: core)
     private let tiles = Tiles(), pane = PastePane(), moves = Moves()
@@ -26,12 +26,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     }
 
     init(core: Core = Core(helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/fwoop")), settings: UserDefaults = .standard, tool: CommandLineTool = CommandLineTool(),
-         toast: Toast = Toast(), sounds: Sounds? = nil) {
+         toast: Toast = Toast(), sounds: Sounds? = nil, updates: Updates = Updates()) {
         self.core = core
         self.tool = tool
         self.toast = toast
         self.sounds = sounds ?? Sounds(settings: settings)
         self.settings = settings
+        self.updates = updates
         super.init()
         moves.onChange = { [weak self] in self?.movesChanged() }
         computers.onChange = { [weak self] in self?.computersChanged(list: $0) }
@@ -378,6 +379,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         add("Open at Login", #selector(toggleLogin))
         menu.items.last?.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(.separator())
+        if updates.checking { add("Checking for Updates", nil) } else { add("Check for Updates", #selector(checkForUpdates)) }
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: ""))
     }
 
@@ -477,6 +479,22 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             guard try tool.install() else { return }
             toast.show("Type fwoop in Terminal", "macOS may ask to let Terminal use the local network the first time.", symbol: "terminal", seconds: 10)
         } catch { toast.show("Couldn't install it", error.localizedDescription, symbol: "exclamationmark.triangle", seconds: 10) }
+    }
+
+    /// Asks before opening the browser. Tests replace it, so no dialog or browser opens there.
+    lazy var offer: (_ new: String, _ old: String) -> Void = { [weak self] new, old in
+        guard let a = self?.alert("Fwoop \(new) is available", "You have \(old). Download the new one, quit Fwoop and replace it. Your paired computers stay.\n\nmacOS blocks it at first, and one-step paste needs switching on again.", "Open Download Page"),
+              a.runModal() == .alertFirstButtonReturn else { return }
+        NSWorkspace.shared.open(Updates.page)
+    }
+    @objc private func checkForUpdates() {
+        updates.check { [weak self] r in
+            switch r {
+            case .success(.newer(let new, let old)): self?.offer(new, old)
+            case .success(.current(let v)): self?.toast.show("Fwoop is up to date", "\(v) is the newest version.")
+            case .failure(let e): self?.toast.show("Couldn't check for updates", e.localizedDescription, symbol: "exclamationmark.triangle", seconds: 10)
+            }
+        }
     }
 
     @objc private func pairComputer() { pairing.show() }

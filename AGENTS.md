@@ -22,6 +22,7 @@ for how people use it.
   - `Moves.swift`: progress, beside the menu bar icon and at the top of the menu
   - `Tiles.swift`: the drop zone, with a tile for each computer
   - `Sounds.swift`: plays the fwoop. `mac/Sounds/make.py` makes the two sound files; run it after changing it.
+  - `Updates.swift`: asks GitHub for the newest version when someone chooses Check for Updates
   - `CommandLineTool.swift`: links `fwoop` into a folder on the path
   - `AutoPaste.swift`: presses ⌘V after a paste arrives, when the Accessibility permission allows it
   - `MenuIcon.swift`: draws the menu bar icon in code: not paired, paired, moving and problem
@@ -79,6 +80,8 @@ Run all of these after changing `core/`. Everything works with Apple's command l
   The first `Dir` or `File` message carries the total. Older copies leave it out, so 0 means unknown.
 - **Sounds are for good news.** Up when something has been sent, down when something lands here, silent for problems. Keep
   them to about a quarter of a second. Nothing may depend on hearing one.
+- **No internet unless asked.** Only choosing **Check for Updates** contacts anything outside your own computers. It never
+  happens by itself, and never sends anything about the person or their computers.
 - **Say the real reason.** A blocked network, a refused connection and a wrong code are different messages.
 
 ## Security rules
@@ -101,6 +104,7 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 - Never use the real `~/.fwoop`, clipboard or SSH setup in tests. Set `FWOOP_HOME`, `FWOOP_PORT` and
   `FWOOP_FIND_PORT`, use a private named pasteboard and a stand-in for the sounds, and use the temporary SSH
   server in `tests/run.py`.
+- Give `App` its own `Updates` when a test chooses Check for Updates. Tests never contact GitHub or open a browser.
 - `FWOOP_TRASH` is a folder to use in place of the Trash. Always set it when a test replaces files.
 - `FWOOP_CODE_SECONDS` makes pairing codes run out sooner, never later. `FWOOP_RETRY_SECONDS` does the same for
   reconnecting, and `FWOOP_KEEP_SECONDS` for keeping interrupted transfers.
