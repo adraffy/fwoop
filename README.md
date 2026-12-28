@@ -1,4 +1,6 @@
-# <img src="mac/Icon/AppIcon.svg" width="44" alt=""> Fwoop
+<p align="center"><img src="mac/Icon/AppIcon.svg" width="160" alt=""></p>
+
+# Fwoop
 
 Sends files, folders and text straight between your own computers, over the local network or SSH.
 

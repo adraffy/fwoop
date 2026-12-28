@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="-7.165 -7.165 114.33 114.33">
-  <!-- The orange square fills 824 of 1024 pixels, which is the space macOS gives app icons. -->
-  <rect x="4" y="4" width="92" height="92" rx="20.700" fill="#F9573A"/>
+  <!-- The purple square fills 824 of 1024 pixels, which is the space macOS gives app icons. -->
+  <rect x="4" y="4" width="92" height="92" rx="20.700" fill="#3B1A78"/>
   <g transform="translate(9.500 0) skewX(-10)">
-    <path d="M19 32H32V37.500H19zM11 48H32V53.500H11zM21 64H32V69.500H21z" fill="#FFD3C9"/>
+    <path d="M19 32H32V37.500H19zM11 48H32V53.500H11zM21 64H32V69.500H21z" fill="#C79BFF"/>
     <path d="M38 21H66L81 36V46H54V54H72V67H54V81H38z" fill="#fff"/>
-    <path d="M66 21L81 36H66z" fill="#FFB8A8"/>
+    <path d="M66 21L81 36H66z" fill="#C79BFF"/>
   </g>
 </svg>
