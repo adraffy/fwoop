@@ -31,10 +31,10 @@ The menu bar icon shows how things are:
 
 | Icon | Meaning |
 |---|---|
-| Striped F | No computers paired yet |
-| Solid F | Paired and ready |
-| F with moving lines | Something is being sent, or just arrived. While sending, the other computer's name is beside it. |
-| F with ! | Something's wrong, such as macOS blocking the local network. Point at the icon to see what. |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="mac/Icon/menu/not-paired-dark.png"><img src="mac/Icon/menu/not-paired-light.png" width="32" alt="Striped F"></picture> | No computers paired yet |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="mac/Icon/menu/paired-dark.png"><img src="mac/Icon/menu/paired-light.png" width="32" alt="Solid F"></picture> | Paired and ready |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="mac/Icon/menu/moving-dark.png"><img src="mac/Icon/menu/moving-light.png" width="32" alt="F with moving lines"></picture> | Something is being sent, or just arrived. While sending, the other computer's name is beside it. |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="mac/Icon/menu/problem-dark.png"><img src="mac/Icon/menu/problem-light.png" width="32" alt="F with an exclamation mark"></picture> | Something's wrong, such as macOS blocking the local network. Point at the icon to see what. |
 
 If macOS is blocking the local network, the menu grays out what can't work and offers **Allow Local Network**.
 Computers that are also set up for SSH stay usable. A note that doesn't send comes back, so you don't lose it.

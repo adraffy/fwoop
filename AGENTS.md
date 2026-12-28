@@ -18,7 +18,8 @@ for how people use it.
   - `Computers.swift`: the paired list, and whether each one answers
   - `AutoPaste.swift`: presses ⌘V after a paste arrives, when the Accessibility permission allows it
   - `MenuIcon.swift`: draws the menu bar icon in code: not paired, paired, moving and problem
-  - `mac/Icon/`: the app icon. Run `mac/Icon/make.sh` after changing `AppIcon.svg`.
+  - `mac/Icon/`: the app icon, and the README's pictures of the menu bar icon. Run `mac/Icon/make.sh` after changing
+    `AppIcon.svg` or `MenuIcon.swift`.
 - `tests/`: end-to-end tests.
 
 ## Build and test
