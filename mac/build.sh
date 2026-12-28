@@ -3,8 +3,9 @@
 set -e
 cd "$(dirname "$0")"
 (cd ../core && cargo build --release --quiet)
-A=build/Fwoop.app/Contents
-rm -rf build/Fwoop.app && mkdir -p $A/MacOS $A/Helpers $A/Resources
+# Built beside the old one and swapped in at the end, so a copy that's running isn't pulled apart.
+N=build/new/Fwoop.app A=build/new/Fwoop.app/Contents
+rm -rf build/new && mkdir -p $A/MacOS $A/Helpers $A/Resources
 cp ../core/target/release/fwoop $A/Helpers/fwoop
 cp Icon/AppIcon.icns $A/Resources/
 swiftc -O -swift-version 5 -target "$(uname -m)-apple-macosx13.0" Sources/*.swift -o $A/MacOS/FwoopApp
@@ -30,5 +31,6 @@ cat > $A/Info.plist <<'P'
 P
 # Signed for this Mac only. Sharing it widely would need an Apple developer account.
 codesign --force --sign - $A/Helpers/fwoop
-codesign --force --sign - build/Fwoop.app
+codesign --force --sign - $N
+rm -rf build/Fwoop.app && mv $N build/Fwoop.app && rmdir build/new
 echo "Built $(pwd)/build/Fwoop.app"

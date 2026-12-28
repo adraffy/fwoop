@@ -16,6 +16,7 @@ for how people use it.
 - `mac/`: Swift and AppKit menu bar app. `mac/Sources/App.swift` ties it together.
   - `PairWindow.swift`: showing and entering codes, and SSH pairing
   - `Computers.swift`: the paired list, and whether each one answers
+  - `AutoPaste.swift`: presses ⌘V after a paste arrives, when the Accessibility permission allows it
   - `MenuIcon.swift`: draws the menu bar icon in code: not paired, paired, moving and problem
   - `mac/Icon/`: the app icon. Run `mac/Icon/make.sh` after changing `AppIcon.svg`.
 - `tests/`: end-to-end tests.
@@ -41,6 +42,8 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 - **No accept dialogs between paired computers.** Pairing is the permission.
 - **Pairing always says what's happening.** The window stays open while it waits, shows success, failure or a
   code running out, and closes itself only after a success. Each result also gets a notification.
+- **Never press ⌘V in the wrong place.** Only in the app the paste was asked from, and only within 5 seconds.
+  Everything must still work without the Accessibility permission: it waits on the clipboard.
 - **The icon tells the truth.** Its warning clears by itself once the problem is gone. Check any change to it at
   18 by 18, in light and dark: stripes need thick bars and thin gaps to still look like an F.
 - **Say the real reason.** A blocked network, a refused connection and a wrong code are different messages.
@@ -71,6 +74,8 @@ Run all of these after changing `core/`. Everything works with Apple's command l
   while the app works, and the other way round. A blocked app can still search by broadcast and get
   answers, but its connections fail with "no route to host".
 - One computer can answer a search from several addresses. Try a pairing code once per computer, not per address.
+- The Accessibility permission belongs to one exact build. After a rebuild its switch still looks on but does nothing,
+  so `AutoPaste.ask` clears Fwoop's own entry before asking again.
 - In Swift, return to the main thread with `onMain`. `DispatchQueue.main` stalls while a dialog is open.
 - `Core.run` puts `--json` first, because everything after `--` is a file name.
 - `core/.cargo/config.toml` turns on hardware encryption for ARM. Without it, LAN transfers are several times slower.

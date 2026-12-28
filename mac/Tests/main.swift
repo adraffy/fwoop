@@ -163,6 +163,22 @@ check("copy a picture, paste a PNG", (j["paths"] as? [String])?.first?.hasSuffix
 (j, why) = run(a, ["send", "--text", "--to", "MacBook"], "Groceries\nmilk")
 check("a note arrives as a file", (j["names"] as? [String]) == ["Groceries.txt"], why)
 
+// One-step paste. Nothing here presses a key for real.
+let began = AutoPaste.Start(app: 500, time: Date())
+func fits(_ app: pid_t?, finder: Bool = false, text: Bool = true, after: Double = 1) -> Bool { AutoPaste.fits(began, app: app, finder: finder, text: text, at: began.time + after) }
+check("pastes for you in the app you asked from", fits(500) && fits(500, text: false))
+check("never pastes into a different app, or none", !fits(501) && !fits(nil) && !AutoPaste.fits(.init(app: nil, time: Date()), app: nil, finder: false, text: true))
+check("never pastes into Fwoop itself", !AutoPaste.fits(.init(app: getpid(), time: Date()), app: getpid(), finder: false, text: true))
+check("leaves it on the clipboard if it took a while", !fits(500, after: 6))
+check("Finder gets files but not text", fits(500, finder: true, text: false) && !fits(500, finder: true))
+let keys = AutoPaste.press(); catcher.pasted = false
+check("presses ⌘V and lets go", keys.map(\.type) == [.keyDown, .keyUp] && keys.allSatisfy { $0.flags.contains(.maskCommand) })
+check("and apps take it as Paste", keys.first.flatMap { NSEvent(cgEvent: $0) }.map { app.mainMenu!.performKeyEquivalent(with: $0) } == true && catcher.pasted)
+if !AutoPaste.allowed { // True on most Macs that run these tests, and the case that must keep working.
+    var pressed: Bool?; AutoPaste.finish(.init(), text: true) { pressed = $0 }
+    check("without permission, it's left for you to paste", pressed == false)
+}
+
 // The menu bar icon
 var shown: [NSImage] = []
 let icon = MenuIcon { shown.append($0) }

@@ -161,7 +161,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func pasteFromOther() {
         guard let name = favourite else { return toast.show("No computers yet", "Pair one from the Fwoop menu.", symbol: "link") }
-        let folder = finderFolder()
+        let start = AutoPaste.Start(), folder = finderFolder()
         let landing = folder ?? FileManager.default.temporaryDirectory.appendingPathComponent("Fwoop-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: landing, withIntermediateDirectories: true)
         started(with: name)
@@ -172,14 +172,27 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .success(let j):
                 if let text = j["text"] as? String {
                     Clipboard.write(text: text)
-                    return self.toast.show("Copied from \(name)", "Press ⌘V to paste it.", symbol: "doc.on.clipboard", seconds: 3)
+                    return self.pasteHere(from: name, start)
                 }
                 let files = (j["paths"] as? [String] ?? []).map { URL(fileURLWithPath: $0) }
                 if folder != nil { return NSWorkspace.shared.activateFileViewerSelecting(files) }
                 Clipboard.write(files: files)
-                self.toast.show("Copied from \(name)", "Press ⌘V to paste, or drag it out.", files: files)
+                self.pasteHere(from: name, start, files: files)
             case .failure(let e):
                 self.toast.show("Couldn't paste", e.localizedDescription, symbol: "exclamationmark.triangle")
+            }
+        }
+    }
+
+    /// It's on the clipboard now. Finishes the job if that's allowed and you haven't moved on, or says how to.
+    private func pasteHere(from name: String, _ start: AutoPaste.Start, files: [URL] = []) {
+        AutoPaste.finish(start, text: files.isEmpty) { [weak self] pressed in
+            if pressed {
+                self?.toast.show("From \(name)", "It's on your clipboard too.", files: files, symbol: "doc.on.clipboard", seconds: 2)
+            } else if files.isEmpty {
+                self?.toast.show("Copied from \(name)", "Press ⌘V to paste it.", symbol: "doc.on.clipboard", seconds: 3)
+            } else {
+                self?.toast.show("Copied from \(name)", "Press ⌘V to paste, or drag it out.", files: files)
             }
         }
     }
@@ -216,7 +229,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if let problem { add(problem, nil); menu.addItem(.separator()) }
         if let favourite {
-            add(peers.count > 1 ? "Paste from \(favourite)" : "Paste", #selector(pasteFromOther), key: "v", mods: [.control, .option])
+            add("Paste from \(favourite)", #selector(pasteFromOther), key: "v", mods: [.control, .option])
             add("Write…", #selector(openPane), key: "n", mods: [.control, .option])
             menu.addItem(.separator())
             for c in computers.all {
@@ -235,6 +248,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         add("Pair…", #selector(pairComputer))
         menu.addItem(.separator())
+        if !peers.isEmpty, !AutoPaste.allowed { add("Paste in One Step…", #selector(allowAutoPaste)) }
         if !Clipboard.allowed { add("Allow Pasting From Here…", #selector(allowClipboard)) }
         add("Open Files", #selector(openInbox))
         add("Save To…", #selector(chooseInbox))
@@ -295,6 +309,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard a.runModal() == .alertFirstButtonReturn else { return }
         _ = NSPasteboard.general.string(forType: .string)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Pasteboard") { NSWorkspace.shared.open(url) }
+    }
+
+    @objc private func allowAutoPaste() {
+        let a = alert("Paste in one step", "Fwoop can press ⌘V for you as soon as something arrives. macOS calls this Accessibility access. It lets an app control your Mac, and Fwoop only uses it to press ⌘V. Without it, press ⌘V yourself.\n\nNext, macOS asks. Choose Open System Settings and switch on Fwoop.", "Continue")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        AutoPaste.ask { [weak self] in
+            self?.toast.show("One-step paste is on", "Press Control-Option-V to paste from your other computer.")
+        }
     }
 
     @objc private func pairComputer() { pairing.show() }
