@@ -286,6 +286,26 @@ let cutOff = root.appendingPathComponent("cut-off")
 try! "#!/bin/sh\necho '{\"event\":\"progress\",\"bytes\":5,\"total\":10,\"name\":\"a\"}'\n".write(to: cutOff, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cutOff.path)
 check("a send that stops halfway isn't called a success", run(Core(helper: cutOff), ["send"]).1 == "Fwoop stopped unexpectedly")
+// Sounds. Nothing here plays one for real: a stand-in writes down which it would be.
+final class SilentToast: Toast { var said: [String] = []; override func show(_ title: String, _ detail: String, files: [URL], symbol: String, seconds: Double) { said.append(title) } }
+let clips = Sounds.load(from: URL(fileURLWithPath: args[3]))
+check("both sounds load, and are short", clips.count == 2 && clips.values.allSatisfy { $0.duration > 0.1 && $0.duration < 0.3 }, "\(clips.mapValues(\.duration))")
+let answers = root.appendingPathComponent("answers")
+try! "#!/bin/sh\ncase \"$*\" in *good*) echo '{\"event\":\"sent\",\"names\":[\"a\"]}';; *) echo '{\"event\":\"error\",\"message\":\"no\"}';; esac\n".write(to: answers, atomically: true, encoding: .utf8)
+try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: answers.path)
+var heard: [Sounds.Kind] = []; let hush = SilentToast(), prefs = UserDefaults(suiteName: suite)!
+let noisy = App(core: Core(helper: answers), settings: prefs, tool: tool, toast: hush, sounds: Sounds(settings: prefs, player: { heard.append($0) })), noisyMenu = NSMenu()
+func soundsItem() -> NSMenuItem { noisy.menuNeedsUpdate(noisyMenu); return noisyMenu.items.first { $0.title == "Sounds" }! }
+func flip() { let i = soundsItem(); NSApp.sendAction(i.action!, to: i.target, from: i) }
+let arrival = fromCore(["event": "received", "from": "MacBook", "paths": ["/tmp/a"]])
+noisy.transfer(["good"], to: "MacBook"); wait { hush.said.count == 1 }
+noisy.handle(arrival)
+check("a send goes up and an arrival comes down", heard == [.send, .receive] && hush.said == ["Sent to MacBook", "a"] && soundsItem().state == .on, "\(heard) \(hush.said)")
+noisy.transfer(["bad"], to: "MacBook"); wait { hush.said.count == 3 }
+check("a problem makes no sound", heard.count == 2 && hush.said.last == "Didn't send", "\(heard) \(hush.said)")
+flip(); noisy.handle(arrival)
+check("switching sounds off keeps it quiet, and the message still shows", heard.count == 2 && hush.said.count == 4 && soundsItem().state == .off && !Sounds(settings: prefs).on, "\(heard)")
+flip(); check("switching them on plays one", heard == [.send, .receive, .receive] && soundsItem().state == .on, "\(heard)")
 whole.menuDidClose(menu); UserDefaults.standard.removePersistentDomain(forName: suite)
 
 // The menu bar icon

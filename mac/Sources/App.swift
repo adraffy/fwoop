@@ -3,10 +3,10 @@ import Carbon.HIToolbox
 import ServiceManagement
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
-    private let core: Core, settings: UserDefaults, tool: CommandLineTool
+    private let core: Core, settings: UserDefaults, tool: CommandLineTool, toast: Toast, sounds: Sounds
     private lazy var computers = Computers(core: core)
     private lazy var pairing = PairWindow(core: core)
-    private let toast = Toast(), tiles = Tiles(), pane = PastePane(), moves = Moves()
+    private let tiles = Tiles(), pane = PastePane(), moves = Moves()
     private var item: NSStatusItem!
     private var icon: MenuIcon!
     private var rows: [String: NSMenuItem] = [:]
@@ -24,9 +24,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         set { settings.set(newValue, forKey: "favourite") }
     }
 
-    init(core: Core = Core(helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/fwoop")), settings: UserDefaults = .standard, tool: CommandLineTool = CommandLineTool()) {
+    init(core: Core = Core(helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/fwoop")), settings: UserDefaults = .standard, tool: CommandLineTool = CommandLineTool(),
+         toast: Toast = Toast(), sounds: Sounds? = nil) {
         self.core = core
         self.tool = tool
+        self.toast = toast
+        self.sounds = sounds ?? Sounds(settings: settings)
         self.settings = settings
         super.init()
     }
@@ -101,13 +104,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             guard let id = e["id"] else { return }
             core.reply(Clipboard.read().merging(["id": id]) { $1 })
         case "text":
-            icon.burst()
+            icon?.burst()
+            sounds.play(.receive)
             Clipboard.write(text: e["text"] as? String ?? "")
             toast.show("Text from \(from)", "It's on your clipboard.", symbol: "doc.on.clipboard")
         case "received":
             let files = (e["paths"] as? [String] ?? []).map { URL(fileURLWithPath: $0) }
             guard let first = files.first else { return }
-            icon.burst()
+            icon?.burst()
+            sounds.play(.receive)
             toast.show(App.title(first, of: files.count), "From \(from). \(App.about(e, count: files.count) ?? "Drag it out, or click to see it.")", files: files, seconds: 10)
         default: break
         }
@@ -183,13 +188,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         transfer(["send", "--to", name, "--"] + files, to: name, failed: failed)
     }
 
-    private func transfer(_ args: [String], input: String? = nil, to name: String, failed: @escaping () -> Void = {}) {
+    func transfer(_ args: [String], input: String? = nil, to name: String, failed: @escaping () -> Void = {}) {
         let move = moves.start("Sending to \(name)")
         core.run(args, input: input, event: { [weak self] in self?.moves.update(move, $0) }) { [weak self] r in
             self?.moves.end(move)
             switch r {
             case .success(let j):
                 let say = App.sent(j, to: name)
+                self?.sounds.play(.send)
                 self?.toast.show(say.title, say.detail, seconds: 3)
             case .failure(let e):
                 self?.toast.show("Didn't send", e.localizedDescription, symbol: "exclamationmark.triangle")
@@ -209,6 +215,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             self.moves.end(move)
             switch r {
             case .success(let j):
+                self.sounds.play(.receive)
                 if let text = j["text"] as? String {
                     Clipboard.write(text: text)
                     return self.pasteHere(from: name, start)
@@ -338,6 +345,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             i.submenu = sub
             menu.addItem(i)
         }
+        add("Sounds", #selector(toggleSounds))
+        menu.items.last?.state = sounds.on ? .on : .off
         add("Open at Login", #selector(toggleLogin))
         menu.items.last?.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(.separator())
@@ -394,6 +403,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         }
     }
     @objc private func toggleReplacing() { readReplacing([replacing ? "off" : "on"]) }
+    @objc private func toggleSounds() {
+        sounds.on.toggle()
+        sounds.play(.receive) // So you hear what you've switched on.
+    }
     @objc private func toggleLogin() {
         do {
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }

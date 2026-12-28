@@ -48,6 +48,9 @@ The menu bar icon shows how things are:
 | <picture><source media="(prefers-color-scheme: dark)" srcset="mac/Icon/menu/moving-dark.png"><img src="mac/Icon/menu/moving-light.png" width="32" alt="F with moving lines"></picture> | Something is being sent or received. Larger transfers show a percentage beside it, and the menu shows the details. |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="mac/Icon/menu/problem-dark.png"><img src="mac/Icon/menu/problem-light.png" width="32" alt="F with an exclamation mark"></picture> | Something's wrong, such as macOS blocking the local network. Point at the icon to see what. |
 
+A short fwoop goes up when something has been sent, and comes down when something arrives. Problems are silent. To turn
+it off, uncheck **Sounds** in the menu.
+
 If macOS is blocking the local network, the menu grays out what can't work and offers **Allow Local Network**.
 Computers that are also set up for SSH stay usable. A note that doesn't send comes back, so you don't lose it.
 

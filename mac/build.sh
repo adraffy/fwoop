@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 N=build/new/Fwoop.app A=build/new/Fwoop.app/Contents
 rm -rf build/new && mkdir -p $A/MacOS $A/Helpers $A/Resources
 cp ../core/target/release/fwoop $A/Helpers/fwoop
-cp Icon/AppIcon.icns $A/Resources/
+cp Icon/AppIcon.icns Sounds/send.wav Sounds/receive.wav $A/Resources/
 swiftc -O -swift-version 5 -target "$(uname -m)-apple-macosx13.0" Sources/*.swift -o $A/MacOS/FwoopApp
 cat > $A/Info.plist <<'P'
 <?xml version="1.0" encoding="UTF-8"?>

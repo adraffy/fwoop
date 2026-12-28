@@ -56,7 +56,7 @@ final class ToastView: NSView, NSDraggingSource {
     }
 }
 
-final class Toast {
+class Toast {
     private var panel: NSPanel?
     private var hide: DispatchWorkItem?
 
