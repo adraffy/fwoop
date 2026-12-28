@@ -225,6 +225,12 @@ fn serve_one(tcp: TcpStream, home: &Home, app: &Arc<App>, id: &crate::config::Id
         }
         return Ok(());
     }
+    if let Msg::PeersChanged { added } = &first {
+        if me {
+            app.say(json!({"event": "peers", "added": added}));
+        }
+        return Ok(());
+    }
     answer(&mut c, first, home, (&from, &key), &id.public, app)
 }
 
@@ -302,6 +308,13 @@ fn own_app(home: &Home) -> Result<secure::Secure> {
     secure::dial(TcpStream::connect_timeout(&a, Duration::from_millis(500))?, &id.private, &id.public)
 }
 
+/// Lets the app know about something done outside it. If it isn't running, it finds out when it starts.
+pub fn tell_app(home: &Home, m: &Msg) {
+    if let Ok(mut app) = own_app(home) {
+        let _ = wire::send(&mut app, m).and_then(|_| wire::flush(&mut app));
+    }
+}
+
 struct Pipe;
 impl std::io::Read for Pipe {
     fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
@@ -328,10 +341,17 @@ pub fn stdio(home: Home) -> Result<()> {
             Msg::Ping => wire::send(&mut c, &Msg::Pong { name: home.name()?, v: VERSION }),
             Msg::Pair { name, key, secret } => {
                 let me = home.identity()?.public;
+                let mut added = None;
                 if key != me {
-                    home.save_peer(Peer { name, key, secret, last_addr: None, ssh: None, ssh_command: None })?;
+                    let new = Peer { name, key, secret, last_addr: None, ssh: None, ssh_command: None };
+                    added = Some(home.save_peer(new)?.name);
                 }
-                wire::send(&mut c, &Msg::Paired { name: home.name()?, key: me })
+                wire::send(&mut c, &Msg::Paired { name: home.name()?, key: me })?;
+                wire::flush(&mut c)?;
+                if added.is_some() {
+                    tell_app(&home, &Msg::PeersChanged { added });
+                }
+                Ok(())
             }
             Msg::Push { .. } => {
                 let to = Target { home: &home, dest: &home.inbox()?, replace: home.settings()?.replace, expect: None };
@@ -346,11 +366,8 @@ pub fn stdio(home: Home) -> Result<()> {
                     }
                 }
                 if !got.paths.is_empty() {
-                    if let Ok(mut app) = own_app(&home) {
-                        let (paths, already, replaced) = (got.paths.clone(), got.already, got.replaced);
-                        let _ = wire::send(&mut app, &Msg::Landed { from: "SSH".into(), paths, already, replaced });
-                        let _ = app.flush();
-                    }
+                    let (paths, already, replaced) = (got.paths.clone(), got.already, got.replaced);
+                    tell_app(&home, &Msg::Landed { from: "SSH".into(), paths, already, replaced });
                 }
                 wire::send(&mut c, &Msg::Done { names: names(&got.paths), already: got.already })
             }

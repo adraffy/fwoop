@@ -81,6 +81,11 @@ pub enum Msg {
         #[serde(default)]
         replaced: u64,
     },
+    /// To this computer's own running app: the list of paired computers has changed, so read it again.
+    PeersChanged {
+        #[serde(default)]
+        added: Option<String>,
+    },
     /// Everything that's coming, in as many messages as it takes. `id` stays the same when it's sent again.
     List { id: String, items: Vec<Item>, more: bool },
     /// What the receiver already has of it.

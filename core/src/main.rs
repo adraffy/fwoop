@@ -400,6 +400,7 @@ fn run() -> Result<()> {
             } else {
                 println!("Paired with {}.", peer.name);
             }
+            serve::tell_app(&home, &Msg::PeersChanged { added: Some(peer.name) });
             Ok(())
         }
         Some("send") => send(&home, &a),
@@ -411,6 +412,7 @@ fn run() -> Result<()> {
                 bail!("no computer called \"{n}\"");
             }
             println!("Forgot {n}. Run `fwoop forget` there too, so it forgets this one.");
+            serve::tell_app(&home, &Msg::PeersChanged { added: None });
             Ok(())
         }
         Some("name") => {

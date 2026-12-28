@@ -106,6 +106,8 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 - Local network permission belongs to the app that starts Fwoop. `fwoop` run from a terminal can be blocked
   while the app works, and the other way round. A blocked app can still search by broadcast and get
   answers, but its connections fail with "no route to host".
+- The app can't see what other copies of the program do. After changing the paired list, call `serve::tell_app` with
+  `PeersChanged`, or the icon and menu stay out of date.
 - When files arrive over SSH, the app there only hears once they're all in, so it can't show progress.
 - One computer can answer a search from several addresses. Try a pairing code once per computer, not per address.
 - The Accessibility permission belongs to one exact build. After a rebuild its switch still looks on but does nothing,

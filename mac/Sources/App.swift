@@ -8,7 +8,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     private lazy var pairing = PairWindow(core: core)
     private let tiles = Tiles(), pane = PastePane(), moves = Moves()
     private var item: NSStatusItem!
-    private var icon: MenuIcon!
+    var icon: MenuIcon!
     private var rows: [String: NSMenuItem] = [:]
     private var menuOpen = false, menuBlocked = false
     private var inbox: URL?
@@ -32,6 +32,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         self.sounds = sounds ?? Sounds(settings: settings)
         self.settings = settings
         super.init()
+        moves.onChange = { [weak self] in self?.movesChanged() }
+        computers.onChange = { [weak self] in self?.computersChanged(list: $0) }
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -45,17 +47,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
 
         core.onEvent = { [weak self] in self?.handle($0) }
         core.start(name: Host.current().localizedName ?? "Mac")
-        moves.onChange = { [weak self] in self?.movesChanged() }
-        computers.onChange = { [weak self] in self?.computersChanged(list: $0) }
         computers.refresh { [weak self] in
             self?.refreshInbox()
             self?.computers.check() // Finds out early if macOS is blocking the network.
         }
         readReplacing()
         pairing.onPaired = { [weak self] name in
-            self?.toast.show("Paired with \(name)", "Drag a file, and a drop zone appears at the edge of your screen.", symbol: "link")
-            // Ask about Downloads now, while you're here, not when the first file arrives.
-            self?.computers.refresh { self?.refreshInbox() }
+            self?.welcome(name)
+            self?.listChanged(added: true)
         }
         pairing.onFailed = { [weak self] why in self?.toast.show("Didn't pair", why, symbol: "exclamationmark.triangle") }
 
@@ -99,6 +98,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             guard let id = e["id"] as? Int, let move = moves.arriving(id) else { return }
             moves.end(move)
             if let why = e["problem"] as? String { toast.show("Didn't arrive", "From \(from): \(why)", symbol: "exclamationmark.triangle") }
+        case "peers":
+            // Paired or forgotten outside this app: with the fwoop command, or by another computer through SSH.
+            let added = e["added"] as? String
+            if let added, pairing.window?.isVisible != true { welcome(added) } // The window has already said so.
+            listChanged(added: added != nil)
         case "problem": problem = e["message"] as? String
         case "clipboard_wanted":
             guard let id = e["id"] else { return }
@@ -116,6 +120,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             toast.show(App.title(first, of: files.count), "From \(from). \(App.about(e, count: files.count) ?? "Drag it out, or click to see it.")", files: files, seconds: 10)
         default: break
         }
+    }
+
+    private func welcome(_ name: String) {
+        toast.show("Paired with \(name)", "Drag a file, and a drop zone appears at the edge of your screen.", symbol: "link")
+    }
+    private func listChanged(added: Bool) {
+        // Ask about Downloads now, while you're here, not when the first file arrives.
+        computers.refresh { [weak self] in if added { self?.refreshInbox() } }
     }
 
     static func title(_ first: URL, of count: Int) -> String {
@@ -161,13 +173,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         guard let icon else { return }
         icon.paired = !peers.isEmpty
         icon.problem = problem != nil || computers.blocked
-        item.button?.toolTip = problem ?? (computers.blocked ? "macOS is keeping Fwoop off the local network"
+        item?.button?.toolTip = problem ?? (computers.blocked ? "macOS is keeping Fwoop off the local network"
             : active.map { "Fwoop: paired with \(peers.count == 1 ? $0 : "\(peers.count) computers, using \($0)")" } ?? "Fwoop: no computers paired yet")
     }
 
     private func computersChanged(list changed: Bool) {
         showState()
-        guard menuOpen, let menu = item.menu else { return }
+        guard menuOpen, let menu = item?.menu else { return }
         if changed || menuBlocked != computers.blocked { menuNeedsUpdate(menu) }
         for c in computers.all { if let row = rows[c.name] { computers.fill(row, c) } }
         menu.update() // Grays out or brings back what depends on being able to connect.
@@ -177,7 +189,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
 
     private func movesChanged() {
         guard let icon else { return }
-        item.button?.title = moves.label
+        item?.button?.title = moves.label
         let moving = !moves.all.isEmpty
         guard moving != icon.moving else { return }
         if !moving { icon.burst(0.6) } // So even a tiny file gets its moment.

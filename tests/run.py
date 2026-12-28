@@ -111,6 +111,8 @@ try:
         check("entering a code leaves your own code alone", own.poll() is None and not select.select([own.stdout], [], [], 0)[0])
         r = b.json("pair", e["code"])
         check("pairs while both show a code and both apps are open", r == {"event": "paired", "name": "mini"} and json.loads(p.stdout.readline()) == {"event": "paired", "name": "book"}, str(r))
+        hears = lambda c, name: wait(lambda: {"event": "peers", "added": name} in c.events)
+        check("both apps hear about it without being asked", hears(a, "book") and hears(b, "mini"))
         own.terminate(); own.wait(5)
         for x, y in ((a, "book"), (b, "mini")):
             r = x.json("peers", "--check", "--via", "lan")["peers"]
@@ -327,6 +329,9 @@ try:
         check("and so does a paste", cut and r["event"] == "pasted" and r["reused"] > 30_000_000 and same(here / "film.mov") and sum(e["event"] == "clipboard_wanted" for e in b.events) == 1, str(r)[:200])
         r = c.json("send", src / "one.txt", env=ssh)
         check("the same pairing also works over LAN", r.get("via") == "LAN", str(r)[:160])
+        d = Computer("travel"); r = d.json("pair", "--ssh", "book-ssh", "--ssh-command", remote, env=ssh)
+        check("the app hears when a computer pairs with it through SSH", r["event"] == "paired" and wait(lambda: {"event": "peers", "added": "travel"} in b.events), str(r))
+        b.run("forget", "travel"); check("and when one is forgotten", wait(lambda: {"event": "peers", "added": None} in b.events))
         r = c.json("pair", "--ssh", "-oProxyCommand=touch /tmp/x", env=ssh); check("a host can't smuggle in SSH options", "valid" in r.get("message", ""))
         r = c.json("pair", "--ssh", "nowhere.invalid", env=ssh); check("a bad host gives a clear error", r["event"] == "error", r.get("message"))
 

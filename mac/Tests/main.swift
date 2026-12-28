@@ -286,8 +286,23 @@ let cutOff = root.appendingPathComponent("cut-off")
 try! "#!/bin/sh\necho '{\"event\":\"progress\",\"bytes\":5,\"total\":10,\"name\":\"a\"}'\n".write(to: cutOff, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cutOff.path)
 check("a send that stops halfway isn't called a success", run(Core(helper: cutOff), ["send"]).1 == "Fwoop stopped unexpectedly")
-// Sounds. Nothing here plays one for real: a stand-in writes down which it would be.
+// Pairing and forgetting outside the app, as the fwoop command does. The app hears about it from the core.
 final class SilentToast: Toast { var said: [String] = []; override func show(_ title: String, _ detail: String, files: [URL], symbol: String, seconds: Double) { said.append(title) } }
+let mine = computer("mine"), guest = computer("guest"), told = SilentToast()
+let watching = App(core: mine, settings: UserDefaults(suiteName: suite)!, tool: tool, toast: told), watchingMenu = NSMenu()
+watching.icon = MenuIcon { _ in }
+var running = false; mine.onEvent = { running = running || $0["event"] as? String == "ready"; watching.handle($0) }
+mine.start(name: "Mine"); wait { running }
+func rows() -> [String] { watching.menuNeedsUpdate(watchingMenu); return titles(watchingMenu) }
+let lonely = rows().contains("-Not Paired Yet") && watching.icon.look == .alone
+var code = ""; mine.run(["pair"], event: { code = $0["code"] as? String ?? code }) { _ in }; wait { !code.isEmpty }
+_ = run(guest, ["name", "Guest"]); _ = run(guest, ["pair", code]); wait { watching.icon.look == .paired }
+check("pairing from the command line updates the icon and the menu by itself", lonely && watching.icon.look == .paired && rows().contains { $0.hasPrefix("✓Guest") } && told.said == ["Paired with Guest"], "\(watching.icon.look) \(rows()) \(told.said)")
+_ = run(mine, ["forget", "Guest"]); wait { watching.icon.look == .alone }
+check("and so does forgetting", watching.icon.look == .alone && rows().contains("-Not Paired Yet") && told.said.count == 1, "\(watching.icon.look) \(rows())")
+mine.stop()
+
+// Sounds. Nothing here plays one for real: a stand-in writes down which it would be.
 let clips = Sounds.load(from: URL(fileURLWithPath: args[3]))
 check("both sounds load, and are short", clips.count == 2 && clips.values.allSatisfy { $0.duration > 0.1 && $0.duration < 0.3 }, "\(clips.mapValues(\.duration))")
 let answers = root.appendingPathComponent("answers")
