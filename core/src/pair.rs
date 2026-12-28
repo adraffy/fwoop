@@ -120,7 +120,7 @@ pub fn enter(home: &Home, code: &str) -> Result<Peer> {
             if tried.contains(&addr.port()) || (Some(addr.port()) == own && lan::is_mine(addr.ip())) {
                 continue;
             }
-            let tcp = match TcpStream::connect_timeout(addr, Duration::from_secs(2)) {
+            let tcp = match lan::dial_found(addr) {
                 Ok(t) => t,
                 Err(e) => {
                     unreachable = Some(e);
@@ -140,6 +140,9 @@ pub fn enter(home: &Home, code: &str) -> Result<Peer> {
         }
         if late {
             if let Some(e) = unreachable {
+                if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    return Err(e.into());
+                }
                 bail!("found the other computer but couldn't connect to it, so a firewall may be blocking Fwoop there ({e})");
             }
             found?;

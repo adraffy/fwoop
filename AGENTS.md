@@ -63,13 +63,17 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 - Without the hidden menu in `EditMenu.swift`, ⌘V does nothing in any text field.
 - macOS asks before Fwoop uses the local network or Downloads. The app is only signed for this Mac, so it may
   ask again after each rebuild.
+- Local network permission belongs to the app that starts Fwoop. `fwoop` run from a terminal can be blocked
+  while the app works, and the other way round. A blocked app can still search by broadcast and get
+  answers, but its connections fail with "no route to host".
 - One computer can answer a search from several addresses. Try a pairing code once per computer, not per address.
 - In Swift, return to the main thread with `onMain`. `DispatchQueue.main` stalls while a dialog is open.
 - `Core.run` puts `--json` first, because everything after `--` is a file name.
 - `core/.cargo/config.toml` turns on hardware encryption for ARM. Without it, LAN transfers are several times slower.
 
 ## Not done yet
-- Never run between two real computers. Hotkeys, drop tiles and pasting into Finder are untested by hand.
+- Pairing and connecting have worked between two real Macs on one Wi-Fi network. Hotkeys, drop tiles and
+  pasting into Finder are untested by hand.
 - No Windows app. The core compiles for Windows but has never run there.
 - No waiting for sleeping computers, no picker for 3 or more, and no resuming interrupted transfers.
 - No direct Mac-to-Mac Wi-Fi, for networks that keep devices apart.

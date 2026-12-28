@@ -2,7 +2,7 @@ import AppKit
 
 /// The computers this Mac is paired with, and whether each one answers right now.
 final class Computers {
-    enum Status { case checking, reachable, away }
+    enum Status { case checking, reachable, away, blocked }
     struct One { let name: String, ssh: Bool }
 
     private let core: Core
@@ -39,7 +39,7 @@ final class Computers {
         all = list.compactMap { p in (p["name"] as? String).map { One(name: $0, ssh: p["ssh"] is String) } }
         if checked {
             status = [:]
-            for p in list { if let n = p["name"] as? String { status[n] = p["via"] is String ? .reachable : .away } }
+            for p in list { if let n = p["name"] as? String { status[n] = p["via"] is String ? .reachable : (p["why"] as? String)?.contains("Local Network") == true ? .blocked : .away } }
         }
         onChange(names != before)
     }
@@ -48,6 +48,7 @@ final class Computers {
         switch status[c.name] ?? .checking {
         case .checking: return "Checking…"
         case .reachable: return "Reachable"
+        case .blocked: return "Blocked: allow Fwoop in Local Network settings"
         case .away: return c.ssh ? "Not on this network, will try SSH" : "Not found on this network"
         }
     }

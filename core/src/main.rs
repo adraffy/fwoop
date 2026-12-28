@@ -222,17 +222,27 @@ fn peers(home: &Home, a: &Args) -> Result<()> {
         }
     };
     // All at once, so one that's away doesn't hold up the rest.
-    let found: Vec<Option<&'static str>> = std::thread::scope(|s| {
+    let found: Vec<(Option<&'static str>, Option<String>)> = std::thread::scope(|s| {
         let ping = &ping;
-        let asked: Vec<_> = list.iter().map(|p| a.check.then(|| s.spawn(move || ping(p).ok()))).collect();
-        asked.into_iter().map(|t| t.and_then(|t| t.join().ok().flatten())).collect()
+        let asked: Vec<_> = list.iter().map(|p| a.check.then(|| s.spawn(move || ping(p)))).collect();
+        asked
+            .into_iter()
+            .map(|t| match t.map(|t| t.join()) {
+                Some(Ok(Ok(via))) => (Some(via), None),
+                Some(Ok(Err(e))) => (None, Some(format!("{e:#}"))),
+                _ => (None, None),
+            })
+            .collect()
     });
     let mut out = vec![];
-    for (p, via) in list.iter().zip(found) {
+    for (p, (via, why)) in list.iter().zip(found) {
         if a.json {
-            out.push(json!({"name": p.name, "ssh": p.ssh, "via": via}));
+            out.push(json!({"name": p.name, "ssh": p.ssh, "via": via, "why": why}));
         } else if a.check {
-            println!("{}: {}", p.name, via.map_or("not reachable".into(), |v| format!("reachable over {v}")));
+            match (via, why) {
+                (Some(v), _) => println!("{}: reachable over {v}", p.name),
+                (_, why) => println!("{}: not reachable ({})", p.name, why.unwrap_or("no answer".into())),
+            }
         } else {
             println!("{}", p.name);
         }

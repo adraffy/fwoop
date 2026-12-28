@@ -60,6 +60,15 @@ const BLOCKED: &str = if cfg!(target_os = "macos") {
     "something on this computer, such as a firewall, is keeping Fwoop off the local network"
 };
 
+/// Connects to a computer that has just answered a search.
+pub fn dial_found(a: &SocketAddr) -> std::io::Result<TcpStream> {
+    TcpStream::connect_timeout(a, Duration::from_secs(2)).map_err(|e| {
+        // It answered a moment ago, so "no route" means macOS refused, not that it's gone.
+        let blocked = cfg!(target_os = "macos") && e.kind() == std::io::ErrorKind::HostUnreachable;
+        if blocked { std::io::Error::new(std::io::ErrorKind::PermissionDenied, BLOCKED) } else { e }
+    })
+}
+
 /// What a listener answers to.
 pub enum Answer {
     Peers { home: Home, my_key: String },
@@ -142,7 +151,9 @@ fn search(query: &[u8], wait: Duration, mut accept: impl FnMut(&[u8], SocketAddr
                 let mut ok = s.set_multicast_if_v4(&ip).is_ok() && s.send_to(query, &to(GROUP)).is_ok();
                 // Some routers drop multicast between Wi-Fi devices but pass broadcasts.
                 if let Some(all) = everyone {
-                    ok |= s.send_to(query, &to(all)).is_ok();
+                    let passed = s.send_to(query, &to(all)).is_ok();
+                    // macOS lets a blocked app broadcast, but not connect afterwards. Only multicast shows the block.
+                    ok |= passed && !cfg!(target_os = "macos");
                     networks += 1;
                     sent += ok as u32;
                 }
@@ -208,16 +219,15 @@ pub fn listen(port: u16) -> Result<TcpListener> {
 /// Tries the last known address, then searches.
 pub fn connect(home: &Home, peer: &Peer) -> Result<Secure> {
     let id = home.identity()?;
-    let try_addr = |a: SocketAddr, ms| -> Result<Secure> {
-        secure::dial(TcpStream::connect_timeout(&a, Duration::from_millis(ms))?, &id.private, &peer.key)
-    };
     if let Some(a) = peer.last_addr.as_ref().and_then(|a| a.parse().ok()) {
-        if let Ok(c) = try_addr(a, 400) {
-            return Ok(c);
+        if let Ok(tcp) = TcpStream::connect_timeout(&a, Duration::from_millis(400)) {
+            if let Ok(c) = secure::dial(tcp, &id.private, &peer.key) {
+                return Ok(c);
+            }
         }
     }
     let a = find(peer, Duration::from_millis(1500))?.ok_or_else(|| anyhow!("not found on this network"))?;
-    let c = try_addr(a, 2000)?;
+    let c = secure::dial(dial_found(&a)?, &id.private, &peer.key)?;
     let _ = home.remember_addr(&peer.key, &a.to_string());
     Ok(c)
 }

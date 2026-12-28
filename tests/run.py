@@ -132,7 +132,13 @@ try:
         r = stranger.json("pair", "00000-00000", env={"FWOOP_FIND_PORT": str(lonely)})
         check("a firewall isn't mistaken for a wrong code", "couldn't connect" in r["message"], r["message"])
         r = json.loads(blocked.communicate(timeout=20)[0]); check("says when macOS blocks the local network", "Local Network" in r["message"], r["message"])
-        r = json.loads(nobody.communicate(timeout=20)[0]); check("says when nobody is showing a code", "no other computer" in r["message"], r["message"])
+        r = json.loads(nobody.communicate(timeout=20)[0]); # macOS may be blocking whatever started this test, in which case saying so is the right answer.
+        def allowed():
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                try: s.sendto(b"x", ("239.255.77.83", lonely)); return True
+                except OSError: return False
+        want = "no other computer" if allowed() else "Local Network"
+        check("says when nobody is showing a code", want in r["message"], r["message"])
         check("failed attempts save nothing", stranger.json("peers")["peers"] == [])
 
         # Where received files go. HOME points into this test's folder, so your real Downloads is safe.
