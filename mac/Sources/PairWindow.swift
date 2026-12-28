@@ -302,7 +302,7 @@ final class PairWindow: NSObject, NSWindowDelegate {
         all.heightAnchor.constraint(equalToConstant: all.fittingSize.height).isActive = true
         away = false
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width + 40, height: 360), styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "Pair a Computer"
+        window.title = "Pair"
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.contentView = all
