@@ -9,9 +9,14 @@ final class Computers {
     private(set) var all: [One] = []
     private var status: [String: Status] = [:]
     private var checking = false
+    private var again: Timer?
+    /// How soon to look again while macOS is blocking the network, so the warning clears itself once it's allowed.
+    var recheckAfter = 15.0
     /// Called when the list or a status changes.
     var onChange: (_ listChanged: Bool) -> Void = { _ in }
     var names: [String] { all.map(\.name) }
+    /// True if macOS is keeping Fwoop off the local network.
+    var blocked: Bool { all.contains { status[$0.name] == .blocked } }
 
     init(core: Core) { self.core = core }
 
@@ -40,6 +45,11 @@ final class Computers {
         if checked {
             status = [:]
             for p in list { if let n = p["name"] as? String { status[n] = p["via"] is String ? .reachable : (p["why"] as? String)?.contains("Local Network") == true ? .blocked : .away } }
+        }
+        if checked {
+            again?.invalidate()
+            again = blocked ? Timer(timeInterval: recheckAfter, repeats: false) { [weak self] _ in self?.check() } : nil
+            if let again { RunLoop.main.add(again, forMode: .common) }
         }
         onChange(names != before)
     }

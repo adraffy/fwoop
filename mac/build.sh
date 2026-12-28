@@ -4,8 +4,9 @@ set -e
 cd "$(dirname "$0")"
 (cd ../core && cargo build --release --quiet)
 A=build/Fwoop.app/Contents
-rm -rf build/Fwoop.app && mkdir -p $A/MacOS $A/Helpers
+rm -rf build/Fwoop.app && mkdir -p $A/MacOS $A/Helpers $A/Resources
 cp ../core/target/release/fwoop $A/Helpers/fwoop
+cp Icon/AppIcon.icns $A/Resources/
 swiftc -O -swift-version 5 -target "$(uname -m)-apple-macosx13.0" Sources/*.swift -o $A/MacOS/FwoopApp
 cat > $A/Info.plist <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -14,6 +15,7 @@ cat > $A/Info.plist <<'P'
 <key>CFBundleName</key><string>Fwoop</string>
 <key>CFBundleIdentifier</key><string>local.fwoop.app</string>
 <key>CFBundleExecutable</key><string>FwoopApp</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1</string>
 <key>CFBundleVersion</key><string>1</string>

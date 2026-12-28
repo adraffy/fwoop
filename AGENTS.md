@@ -16,6 +16,8 @@ for how people use it.
 - `mac/`: Swift and AppKit menu bar app. `mac/Sources/App.swift` ties it together.
   - `PairWindow.swift`: showing and entering codes, and SSH pairing
   - `Computers.swift`: the paired list, and whether each one answers
+  - `MenuIcon.swift`: draws the menu bar icon in code: not paired, paired, moving and problem
+  - `mac/Icon/`: the app icon. Run `mac/Icon/make.sh` after changing `AppIcon.svg`.
 - `tests/`: end-to-end tests.
 
 ## Build and test
@@ -39,6 +41,8 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 - **No accept dialogs between paired computers.** Pairing is the permission.
 - **Pairing always says what's happening.** The window stays open while it waits, shows success, failure or a
   code running out, and closes itself only after a success. Each result also gets a notification.
+- **The icon tells the truth.** Its warning clears by itself once the problem is gone. Check any change to it at
+  18 by 18, in light and dark: stripes need thick bars and thin gaps to still look like an F.
 - **Say the real reason.** A blocked network, a refused connection and a wrong code are different messages.
 
 ## Security rules

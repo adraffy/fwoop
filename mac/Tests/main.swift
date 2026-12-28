@@ -104,6 +104,26 @@ let list = Computers(core: a); var states: [String] = []
 list.onChange = { _ in states.append(list.all.map { list.describe($0) }.joined()) }
 list.check(); wait { states.last == "Reachable" }
 check("the menu goes from checking to reachable", states.first == "Checking…" && states.last == "Reachable", "\(states)")
+// A stand-in for the core that's blocked by macOS the first time it checks, and allowed after that.
+let pretend = root.appendingPathComponent("pretend"), asked = root.appendingPathComponent("asked").path
+try! """
+#!/bin/sh
+case "$*" in
+*--check*) if [ -e "$ASKED" ]; then echo '{"peers":[{"name":"MacBook","via":"lan"}]}'
+  else touch "$ASKED"; echo '{"peers":[{"name":"MacBook","why":"Allow Fwoop in Local Network settings"}]}'; fi;;
+*) if [ -e "$ASKED.gone" ]; then echo '{"peers":[]}'; else echo '{"peers":[{"name":"MacBook"}]}'; fi;;
+esac
+""".write(to: pretend, atomically: true, encoding: .utf8)
+try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: pretend.path)
+let fenced = Computers(core: Core(helper: pretend, environment: ["ASKED": asked]))
+fenced.recheckAfter = 0.3; fenced.check(); wait { fenced.blocked }; let wasBlocked = fenced.blocked
+wait { !fenced.blocked }
+check("a blocked network is noticed, and clears itself once it's allowed", wasBlocked && !fenced.blocked && fenced.all.map { fenced.describe($0) } == ["Reachable"])
+try! FileManager.default.removeItem(atPath: asked)
+fenced.recheckAfter = 60; fenced.check(); wait { fenced.blocked }; let blockedAgain = fenced.blocked
+FileManager.default.createFile(atPath: asked + ".gone", contents: nil)
+fenced.refresh(); wait { fenced.all.isEmpty }
+check("forgetting a blocked computer clears the warning", blockedAgain && fenced.all.isEmpty && !fenced.blocked)
 let brief = PairWindow(core: computer("c", more: ["FWOOP_CODE_SECONDS": "1"])); var ranOut = ""
 brief.onFailed = { ranOut = $0 }; brief.begin(); wait { !ranOut.isEmpty }
 check("a code that runs out says so, and the window stays", ranOut.contains("ran out") && brief.waiting.stringValue.contains("ran out") && !brief.paired, ranOut)
@@ -143,6 +163,27 @@ check("copy a picture, paste a PNG", (j["paths"] as? [String])?.first?.hasSuffix
 (j, why) = run(a, ["send", "--text", "--to", "MacBook"], "Groceries\nmilk")
 check("a note arrives as a file", (j["names"] as? [String]) == ["Groceries.txt"], why)
 
+// The menu bar icon
+var shown: [NSImage] = []
+let icon = MenuIcon { shown.append($0) }
+check("the icon starts striped, for not paired", icon.look == .alone && shown.count == 1)
+icon.paired = true
+check("pairing makes it solid", icon.look == .paired)
+icon.moving = true; var looks = Set<MenuIcon.Look>()
+wait(0.6) { looks.insert(icon.look); return false }
+let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+check("it moves while something is sending", still ? looks.count == 1 : looks.count > 4, "\(looks.count) frames")
+icon.moving = false
+check("and stops when that's done", icon.look == .paired)
+icon.burst(0.2); let burst = icon.look; wait(1) { icon.look == .paired }
+check("an arrival streams for a moment", burst != .paired && icon.look == .paired)
+check("the label beside it names the computer, but stays short", MenuIcon.label("MBP 2025", bytes: 12_000_000) == " MBP 2025 · 12 MB" && MenuIcon.label(String(repeating: "x", count: 40)).count == 19, MenuIcon.label("MBP 2025", bytes: 12_000_000))
+icon.problem = true
+check("a problem shows", icon.look == .problem)
+let every: [MenuIcon.Look] = [.alone, .paired, .moving(2), .moving(5), .problem]
+let flat = every.map { MenuIcon.image($0).tiffRepresentation! }
+check("every state looks different, and suits light and dark menu bars", Set(flat).count == every.count && every.allSatisfy { MenuIcon.image($0).isTemplate })
+
 // Quitting
 a.stop(); b.stop(); var gone = false
 wait { let r = run(a, ["peers", "--check"]).0["peers"] as? [JSON]; gone = r?.first?["via"] is NSNull; return gone }
@@ -155,6 +196,18 @@ save(ToastView(title: "Didn't send", detail: "can't reach MacBook: not found on 
 let pane = PastePane(); pane.names = { ["Mac mini", "Windows PC"] }; pane.refresh(selected: "Windows PC")
 pane.fill("Groceries\nmilk\neggs"); let v = pane.panel.contentView!; pane.panel.contentView = nil
 save(v, "pane", dark: false)
+for (dark, name) in [(false, "menu-icons-light"), (true, "menu-icons-dark")] {
+    let row = NSStackView(views: every.flatMap { look in
+        [72.0, 18.0].map { size in
+            let v = NSImageView(image: MenuIcon.image(look)); v.imageScaling = .scaleProportionallyUpOrDown; v.contentTintColor = .labelColor
+            v.widthAnchor.constraint(equalToConstant: size).isActive = true; v.heightAnchor.constraint(equalToConstant: size).isActive = true
+            return v
+        }
+    })
+    row.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10); row.frame = NSRect(origin: .zero, size: row.fittingSize)
+    let box = NSBox(frame: row.frame); box.boxType = .custom; box.borderWidth = 0; box.fillColor = dark ? NSColor(white: 0.12, alpha: 1) : NSColor(white: 0.93, alpha: 1); box.contentViewMargins = .zero; box.contentView = row
+    save(box, name, dark: dark)
+}
 try? FileManager.default.removeItem(at: root)
 board.releaseGlobally()
 print(failures == 0 ? "app: all passed" : "app: \(failures) FAILED")

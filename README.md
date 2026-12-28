@@ -6,7 +6,7 @@ Sends files, folders and text straight between your own computers, over the loca
 1. Run `mac/build.sh`, or use `mac/build/Fwoop.zip` (Apple silicon only).
 2. Move `Fwoop.app` to `/Applications` on each Mac. It isn't from a registered developer, so the second
    Mac blocks it at first: open it once, then choose Open Anyway in System Settings > Privacy & Security.
-3. Click the arrows in the menu bar and choose **Pair a Computer** on both. Type or paste the code from one
+3. Click the F in the menu bar and choose **Pair a Computer** on both. Type or paste the code from one
    into the other. The window says what it's waiting for and closes itself once they're paired.
 4. On both, choose **Let Other Computers Paste From Here** and allow Fwoop.
 
@@ -18,6 +18,15 @@ Sends files, folders and text straight between your own computers, over the loca
 | Press Control-Option-N | Type or paste a note or picture. It arrives as a file. |
 
 The menu lists your paired computers and shows whether each one can be reached on this network.
+
+The menu bar icon shows how things are:
+
+| Icon | Meaning |
+|---|---|
+| Striped F | No computers paired yet |
+| Solid F | Paired and ready |
+| F with moving lines | Something is being sent, or just arrived. While sending, the other computer's name is beside it. |
+| F with ! | Something's wrong, such as macOS blocking the local network. Point at the icon to see what. |
 
 If macOS won't let Fwoop use Downloads, files go to a `Fwoop` folder in your home folder instead. That's
 normal for files sent over SSH, because macOS usually keeps SSH logins out of Downloads.

@@ -8,11 +8,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var pairing = PairWindow(core: core)
     private let toast = Toast(), tiles = Tiles(), pane = PastePane()
     private var item: NSStatusItem!
+    private var icon: MenuIcon!
     private var rows: [String: NSMenuItem] = [:]
     private var menuOpen = false
     private var inbox: URL?
     private var peers: [String] { computers.names }
-    private var problem: String?
+    private var problem: String? { didSet { showState() } }
     private var busy = 0
 
     /// The computer you used last, so the shortcuts never need to ask.
@@ -23,8 +24,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "arrow.left.arrow.right.circle", accessibilityDescription: "Fwoop")
         item.button?.imagePosition = .imageLeading
+        item.button?.font = .monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
+        icon = MenuIcon { [weak self] in self?.item.button?.image = $0 }
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
@@ -32,7 +34,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         core.onEvent = { [weak self] in self?.handle($0) }
         core.start(name: Host.current().localizedName ?? "Mac")
         computers.onChange = { [weak self] in self?.computersChanged(list: $0) }
-        computers.refresh { [weak self] in self?.refreshInbox() }
+        computers.refresh { [weak self] in
+            self?.refreshInbox()
+            self?.computers.check() // Finds out early if macOS is blocking the network.
+        }
         pairing.onPaired = { [weak self] name in
             self?.toast.show("Paired with \(name)", "Drag a file and drop it on the tile at the screen edge.", symbol: "link")
             // Ask about Downloads now, while you're here, not when the first file arrives.
@@ -71,11 +76,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let id = e["id"] else { return }
             core.reply(Clipboard.read().merging(["id": id]) { $1 })
         case "text":
+            icon.burst()
             Clipboard.write(text: e["text"] as? String ?? "")
             toast.show("Text from \(from)", "It's on your clipboard.", symbol: "doc.on.clipboard")
         case "received":
             let files = (e["paths"] as? [String] ?? []).map { URL(fileURLWithPath: $0) }
             guard let first = files.first else { return }
+            icon.burst()
             let title = files.count == 1 ? first.lastPathComponent : "\(first.lastPathComponent) and \(files.count - 1) more"
             toast.show(title, "From \(from). Drag it out, or click to see it.", files: files, seconds: 10)
         default: break
@@ -95,7 +102,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Keeps the icon and its tooltip in step with what's true now.
+    private func showState() {
+        guard let icon else { return }
+        icon.paired = !peers.isEmpty
+        icon.problem = problem != nil || computers.blocked
+        item.button?.toolTip = problem ?? (computers.blocked ? "macOS is keeping Fwoop off the local network"
+            : favourite.map { "Fwoop: paired with \(peers.count == 1 ? $0 : "\(peers.count) computers, using \($0)")" } ?? "Fwoop: no computers paired yet")
+    }
+
     private func computersChanged(list changed: Bool) {
+        showState()
         guard menuOpen, let menu = item.menu else { return }
         if changed { return menuNeedsUpdate(menu) }
         for c in computers.all { rows[c.name]?.attributedTitle = computers.title(c) }
@@ -103,13 +120,21 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Moving things
 
-    private func progress(_ e: JSON) {
+    private func started(with name: String) {
+        busy += 1
+        icon.moving = true
+        item.button?.title = MenuIcon.label(name)
+    }
+    private func progress(_ e: JSON, with name: String) {
         guard e["event"] as? String == "progress", let b = e["bytes"] as? Int64 else { return }
-        item.button?.title = " " + ByteCountFormatter.string(fromByteCount: b, countStyle: .file)
+        item.button?.title = MenuIcon.label(name, bytes: b)
     }
     private func finished() {
         busy -= 1
-        if busy == 0 { item.button?.title = "" }
+        guard busy == 0 else { return }
+        item.button?.title = ""
+        icon.burst(0.6) // So even a tiny file gets its moment.
+        icon.moving = false
     }
 
     private func send(_ files: [String], to name: String) {
@@ -118,8 +143,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func transfer(_ args: [String], input: String? = nil, to name: String) {
         favourite = name
-        busy += 1
-        core.run(args, input: input, event: { [weak self] in self?.progress($0) }) { [weak self] r in
+        showState()
+        started(with: name)
+        core.run(args, input: input, event: { [weak self] in self?.progress($0, with: name) }) { [weak self] r in
             self?.finished()
             switch r {
             case .success(let j):
@@ -138,8 +164,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let folder = finderFolder()
         let landing = folder ?? FileManager.default.temporaryDirectory.appendingPathComponent("Fwoop-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: landing, withIntermediateDirectories: true)
-        busy += 1
-        core.run(["paste", "--from", name, landing.path], event: { [weak self] in self?.progress($0) }) { [weak self] r in
+        started(with: name)
+        core.run(["paste", "--from", name, landing.path], event: { [weak self] in self?.progress($0, with: name) }) { [weak self] r in
             guard let self else { return }
             self.finished()
             switch r {
@@ -229,7 +255,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.activate(ignoringOtherApps: true)
         if open.runModal() == .OK { send(open.urls.map(\.path), to: name) }
     }
-    @objc private func setFavourite(_ i: NSMenuItem) { favourite = i.representedObject as? String }
+    @objc private func setFavourite(_ i: NSMenuItem) {
+        favourite = i.representedObject as? String
+        showState()
+    }
     @objc private func openInbox() { refreshInbox { NSWorkspace.shared.open($0) } }
     @objc private func chooseInbox() {
         let open = NSOpenPanel()
