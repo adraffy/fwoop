@@ -201,9 +201,10 @@ let suite = "fwoop-test-\(UUID().uuidString)", whole = App(core: Core(helper: tw
 func titles(_ m: NSMenu) -> [String] { m.update(); return m.items.filter { !$0.isSeparatorItem }.map { ($0.isEnabled ? "" : "-") + ($0.state == .on ? "✓" : "") + ($0.attributedTitle?.string ?? $0.title) } }
 func built() -> [String] { whole.menuNeedsUpdate(menu); return titles(menu) }
 func under(_ s: String) -> [String] { menu.items.first { ($0.attributedTitle?.string ?? "").hasPrefix(s) }.map { titles($0.submenu!) } ?? [] }
-whole.menuWillOpen(menu); wait { built().contains { $0.contains("Reachable") } }
+whole.menuWillOpen(menu); wait { built().contains { $0.contains("●") } }
 let shownMenu = built()
-check("the active computer's actions come first, and it's checked", Array(shownMenu.dropFirst().prefix(5)) == ["Paste from MacBook", "Write to MacBook…", "Send Files to MacBook…", "✓MacBook   Reachable", "Windows PC   Blocked by macOS"], "\(shownMenu)")
+check("the active computer's actions come first, and it's checked", Array(shownMenu.dropFirst().prefix(5)) == ["Paste from MacBook", "Write to MacBook…", "Send Files to MacBook…", "✓MacBook  ●", "Windows PC   Blocked by macOS"], "\(shownMenu)")
+check("the green dot says Reachable to screen readers", menu.items.contains { $0.accessibilityLabel() == "MacBook, Reachable" && $0.toolTip == "Reachable" })
 check("another computer has the same actions, gray if it can't be reached", under("Windows PC") == ["-Paste from Windows PC", "-Write to Windows PC…", "-Send Files to Windows PC…", "Make Active", "Forget…"] && under("MacBook") == ["Forget…"], "\(under("Windows PC")) \(under("MacBook"))")
 let make = menu.items.compactMap(\.submenu).flatMap(\.items).first { $0.title == "Make Active" }!
 NSApp.sendAction(make.action!, to: make.target, from: make)

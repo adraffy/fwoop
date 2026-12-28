@@ -66,12 +66,21 @@ final class Computers {
         }
     }
 
+    /// The name, then a green dot if it answers, or a few words if it doesn't.
     func title(_ c: One) -> NSAttributedString {
         let s = NSMutableAttributedString(string: c.name, attributes: [.font: NSFont.menuFont(ofSize: 0)])
-        s.append(NSAttributedString(string: "   " + describe(c), attributes: [
+        let here = status[c.name] == .reachable
+        s.append(NSAttributedString(string: here ? "  ●" : "   " + describe(c), attributes: [
             .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
-            .foregroundColor: status[c.name] == .reachable ? NSColor.systemGreen : NSColor.secondaryLabelColor,
+            .foregroundColor: here ? NSColor.systemGreen : NSColor.secondaryLabelColor,
         ]))
         return s
+    }
+
+    /// Fills in a computer's row in the menu. The dot also says "Reachable" to screen readers and when pointed at.
+    func fill(_ row: NSMenuItem, _ c: One) {
+        row.attributedTitle = title(c)
+        row.toolTip = status[c.name] == .reachable ? describe(c) : nil
+        row.setAccessibilityLabel("\(c.name), \(describe(c))")
     }
 }

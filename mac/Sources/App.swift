@@ -123,7 +123,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         showState()
         guard menuOpen, let menu = item.menu else { return }
         if changed || menuBlocked != computers.blocked { menuNeedsUpdate(menu) }
-        for c in computers.all { rows[c.name]?.attributedTitle = computers.title(c) }
+        for c in computers.all { if let row = rows[c.name] { computers.fill(row, c) } }
         menu.update() // Grays out or brings back what depends on being able to connect.
     }
 
@@ -259,7 +259,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             menu.addItem(.separator())
             for c in computers.all {
                 let p = c.name, i = NSMenuItem(title: p, action: nil, keyEquivalent: ""), sub = NSMenu()
-                i.attributedTitle = computers.title(c)
+                computers.fill(i, c)
                 rows[p] = i
                 i.state = p == active ? .on : .off
                 if p != active {
