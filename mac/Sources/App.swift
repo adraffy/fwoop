@@ -245,12 +245,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             i.representedObject = value
             (m ?? menu).addItem(i)
         }
-        /// What you can do with a computer. The active one's are at the top, with the shortcuts.
+        /// What you can do with a computer. The active one's are at the top, with the shortcuts. The checkmark,
+        /// or the submenu they're in, says which computer they're for.
         func addActions(_ name: String, to m: NSMenu? = nil) {
             let first = m == nil
-            add("Paste from \(name)", #selector(pasteFrom(_:)), key: first ? "v" : "", mods: first ? [.control, .option] : [], value: name, to: m)
-            add("Write to \(name)…", #selector(writeTo(_:)), key: first ? "n" : "", mods: first ? [.control, .option] : [], value: name, to: m)
-            add("Send Files to \(name)…", #selector(chooseFiles(_:)), value: name, to: m)
+            add("Paste", #selector(pasteFrom(_:)), key: first ? "v" : "", mods: first ? [.control, .option] : [], value: name, to: m)
+            add("Write…", #selector(writeTo(_:)), key: first ? "n" : "", mods: first ? [.control, .option] : [], value: name, to: m)
+            add("Send Files…", #selector(chooseFiles(_:)), value: name, to: m)
         }
         if let problem { add(problem, nil); menu.addItem(.separator()) }
         if menuBlocked { add("Allow Local Network…", #selector(allowNetwork)); menu.addItem(.separator()) }
