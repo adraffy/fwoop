@@ -265,8 +265,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         menu.addItem(.separator())
         if !peers.isEmpty, !AutoPaste.allowed { add("Enable One-Step Paste…", #selector(allowAutoPaste)) }
         if !Clipboard.allowed { add("Allow Pasting From Here…", #selector(allowClipboard)) }
-        add("Open Files", #selector(openInbox))
-        add("Save To…", #selector(chooseInbox))
+        add("Show Files", #selector(openInbox))
+        add("Set Directory…", #selector(chooseInbox))
         if !peers.isEmpty {
             let i = NSMenuItem(title: "Drop Tiles", action: nil, keyEquivalent: ""), sub = NSMenu()
             for e in Tiles.Edge.allCases {
