@@ -117,6 +117,7 @@ try:
         for x, y in ((a, "book"), (b, "mini")):
             r = x.json("peers", "--check", "--via", "lan")["peers"]
             check(f"{x.name} sees {y} straight away, without a restart", [(q["name"], q["via"]) for q in r] == [(y, "LAN")], str(r))
+            check(f"and says where {y} is", r[0]["addr"].endswith(f":{(a if y == 'mini' else b).port}") and r[0]["ssh"] is None, r[0]["addr"])
         p, e = show(a)
         for _ in range(5): stranger.json("pair", "00000-00000")
         said = [json.loads(l) for l in p.stdout]
@@ -327,6 +328,8 @@ try:
         check("a send over SSH carries on after a drop", cut and r["event"] == "sent" and r["reused"] > 30_000_000 and {"event": "waiting"} in out and same(b.inbox / "film.mov") and not list(b.inbox.glob(".fwoop-*")), str(r)[:200])
         b.clip = {"files": [str(film)]}; b.events.clear(); cut, out = drop(here, "paste", here); r = out[-1]
         check("and so does a paste", cut and r["event"] == "pasted" and r["reused"] > 30_000_000 and same(here / "film.mov") and sum(e["event"] == "clipboard_wanted" for e in b.events) == 1, str(r)[:200])
+        said = c.run("peers", "--check", "--via", "ssh", env=ssh).stdout
+        check("it says which address SSH uses", "over SSH at book-ssh" in said and c.json("peers")["peers"][0]["ssh"] == "book-ssh", said.strip())
         r = c.json("send", src / "one.txt", env=ssh)
         check("the same pairing also works over LAN", r.get("via") == "LAN", str(r)[:160])
         # A Mac with the app in an odd place and no fwoop command. This stand-in for ssh runs the command here, with a bare

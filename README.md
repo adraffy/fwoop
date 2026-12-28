@@ -37,6 +37,7 @@ Without it, Fwoop puts things on your clipboard and you press Command-V. You als
 while it's fetching, or if it takes more than 5 seconds. Each new build needs this switched on again.
 
 The menu lists your paired computers and shows a green dot beside each one it can reach on this network, or **Offline**.
+Each one's submenu shows its address, and its SSH address if it has one, to help find out what's wrong.
 The one with the checkmark is active: the shortcuts use it. To switch, choose **Make Active** under another one.
 
 The menu bar icon shows how things are:

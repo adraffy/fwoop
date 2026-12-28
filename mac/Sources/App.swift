@@ -10,7 +10,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     private var item: NSStatusItem!
     var icon: MenuIcon!
     private var rows: [String: NSMenuItem] = [:]
-    private var menuOpen = false, menuBlocked = false
+    private weak var openMenu: NSMenu?
+    private var menuBlocked = false
     private var inbox: URL?
     private var replacing = false { didSet { replaceRow?.state = replacing ? .on : .off } }
     private weak var replaceRow: NSMenuItem?
@@ -179,9 +180,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
 
     private func computersChanged(list changed: Bool) {
         showState()
-        guard menuOpen, let menu = item?.menu else { return }
+        guard let menu = openMenu else { return }
         if changed || menuBlocked != computers.blocked { menuNeedsUpdate(menu) }
-        for c in computers.all { if let row = rows[c.name] { computers.fill(row, c) } }
+        for c in computers.all {
+            guard let row = rows[c.name] else { continue }
+            computers.fill(row, c)
+            row.submenu.map { showRoutes(c, in: $0) }
+        }
         menu.update() // Grays out or brings back what depends on being able to connect.
     }
 
@@ -274,11 +279,21 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     // MARK: Menu
 
     func menuWillOpen(_ menu: NSMenu) {
-        menuOpen = true
+        openMenu = menu
         computers.check()
         readReplacing()
     }
-    func menuDidClose(_ menu: NSMenu) { menuOpen = false }
+    func menuDidClose(_ menu: NSMenu) { openMenu = nil }
+
+    /// Gray lines at the end of a computer's submenu that say where it is.
+    private func showRoutes(_ c: Computers.One, in sub: NSMenu) {
+        let mark = 1
+        sub.items.filter { $0.tag == mark }.forEach(sub.removeItem)
+        for i in [NSMenuItem.separator()] + computers.routes(c).map({ NSMenuItem(title: $0, action: nil, keyEquivalent: "") }) {
+            i.tag = mark
+            sub.addItem(i)
+        }
+    }
 
     /// Grays out what can't work now. The shortcuts still try, and then say what's wrong.
     func validateMenuItem(_ i: NSMenuItem) -> Bool {
@@ -330,6 +345,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
                     add("Make Active", #selector(makeActive(_:)), value: p, to: sub)
                 }
                 add("Forget…", #selector(forget(_:)), value: p, to: sub)
+                showRoutes(c, in: sub)
                 i.submenu = sub
                 menu.addItem(i)
             }

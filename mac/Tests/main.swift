@@ -196,7 +196,7 @@ if !AutoPaste.allowed { // True on most Macs that run these tests, and the case 
 
 // The menu, built by the real app but never shown
 let two = root.appendingPathComponent("two")
-try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"MacBook\",\"via\":\"lan\"},{\"name\":\"Windows PC\",\"why\":\"Local Network\"}]}'\n".write(to: two, atomically: true, encoding: .utf8)
+try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"MacBook\",\"via\":\"lan\",\"addr\":\"192.0.2.7\",\"ssh\":null},{\"name\":\"Windows PC\",\"why\":\"Local Network\"}]}'\n".write(to: two, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: two.path)
 // The command line tool, linked into pretend folders. Installing it with a password isn't tried for real.
 let app1 = root.appendingPathComponent("It's \"here\"/Fwoop.app/Contents/Helpers/fwoop"), app2 = root.appendingPathComponent("moved/Fwoop.app/Contents/Helpers/fwoop")
@@ -227,13 +227,23 @@ let shownMenu = built()
 check("the active computer's actions come first, and it's checked", Array(shownMenu.dropFirst().prefix(5)) == ["Paste from", "Write…", "Send Files…", "✓MacBook  ●", "Windows PC   Blocked by macOS"], "\(shownMenu)")
 check("it only shows shortcuts that work from anywhere", menu.items.filter { !$0.keyEquivalent.isEmpty }.map { $0.keyEquivalent } == ["v", "n"])
 check("the green dot says Reachable to screen readers", menu.items.contains { $0.accessibilityLabel() == "MacBook, Reachable" && $0.toolTip == "Reachable" })
-check("another computer has the same actions, gray if it can't be reached", under("Windows PC") == ["-Paste from", "-Write…", "-Send Files…", "Make Active", "Forget…"] && under("MacBook") == ["Forget…"], "\(under("Windows PC")) \(under("MacBook"))")
+check("another computer has the same actions, gray if it can't be reached", under("Windows PC") == ["-Paste from", "-Write…", "-Send Files…", "Make Active", "Forget…", "-Local network: not reached yet"] && under("MacBook") == ["Forget…", "-Local network: 192.0.2.7"], "\(under("Windows PC")) \(under("MacBook"))")
 let far = root.appendingPathComponent("far")
-try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"Old Mac\",\"why\":\"no answer\"},{\"name\":\"Server\",\"ssh\":\"me@server\",\"why\":\"no answer\"}]}'\n".write(to: far, atomically: true, encoding: .utf8)
+try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"Old Mac\",\"why\":\"no answer\"},{\"name\":\"Server\",\"ssh\":\"me@server\",\"addr\":\"192.0.2.9:5000\",\"why\":\"no answer\"}]}'\n".write(to: far, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: far.path)
 let apart = Computers(core: Core(helper: far)); apart.check(); wait { apart.all.contains { apart.describe($0).hasPrefix("Offline") } }
 let farRows = apart.all.map { c in let i = NSMenuItem(); apart.fill(i, c); return i }
 check("one that doesn't answer is offline, and says why that might be", farRows.map { $0.attributedTitle!.string } == ["Old Mac   Offline", "Server   Offline, will try SSH"] && farRows.allSatisfy { $0.toolTip?.contains("asleep") == true } && apart.usable("Old Mac"), "\(farRows.map { $0.attributedTitle!.string })")
+check("its submenu says where it was, and its SSH address", apart.all.map { apart.routes($0) } == [["Local network: not reached yet"], ["Local network: last at 192.0.2.9:5000", "SSH: me@server"]], "\(apart.all.map { apart.routes($0) })")
+let roaming = root.appendingPathComponent("roaming")
+try! "#!/bin/sh\ncase \"$*\" in *--check*) while [ ! -e \"$0.go\" ]; do sleep 0.05; done; echo '{\"peers\":[{\"name\":\"MacBook\",\"via\":\"lan\",\"addr\":\"192.0.2.44\"}]}';; *) echo '{\"peers\":[{\"name\":\"MacBook\",\"addr\":\"192.0.2.7\"}]}';; esac\n".write(to: roaming, atomically: true, encoding: .utf8)
+try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roaming.path)
+let moving = App(core: Core(helper: roaming), settings: UserDefaults(suiteName: suite)!, tool: tool), movingMenu = NSMenu()
+func at() -> String? { movingMenu.items.first { $0.submenu != nil && $0.title != "Drop Zone" }?.submenu?.items.last?.title }
+moving.menuNeedsUpdate(movingMenu); moving.menuWillOpen(movingMenu); wait { at() == "Local network: 192.0.2.7" }; let first7 = at()
+FileManager.default.createFile(atPath: roaming.path + ".go", contents: nil); wait { at() == "Local network: 192.0.2.44" }
+check("the address updates while the menu is open", first7 == "Local network: 192.0.2.7" && at() == "Local network: 192.0.2.44" && movingMenu.items.first { $0.submenu != nil }!.submenu!.items.filter { $0.title.hasPrefix("Local") }.count == 1, "\(first7 ?? "-") \(at() ?? "-")")
+moving.menuDidClose(movingMenu)
 // What's moving, with reports like the ones the core sends. The menu stays built throughout, as when it's open.
 func fromCore(_ e: JSON) -> JSON { try! JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: e)) as! JSON }
 func report(_ id: Int, _ bytes: Int64, _ total: Int64) -> JSON { fromCore(["event": "receiving", "id": id, "from": "MacBook", "bytes": bytes, "total": total, "name": "movie.mov"]) }

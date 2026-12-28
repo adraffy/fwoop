@@ -3,7 +3,12 @@ import AppKit
 /// The computers this Mac is paired with, and whether each one answers right now.
 final class Computers {
     enum Status { case checking, reachable, away, blocked }
-    struct One { let name: String, ssh: Bool }
+    struct One {
+        let name: String
+        /// Where it last answered on the local network, and its SSH address if it has one.
+        let address: String?, host: String?
+        var ssh: Bool { host != nil }
+    }
 
     private let core: Core
     private(set) var all: [One] = []
@@ -44,7 +49,7 @@ final class Computers {
     private func take(_ r: Result<JSON, Error>, checked: Bool = false) {
         guard case .success(let j) = r, let list = j["peers"] as? [JSON] else { return }
         let before = names
-        all = list.compactMap { p in (p["name"] as? String).map { One(name: $0, ssh: p["ssh"] is String) } }
+        all = list.compactMap { p in (p["name"] as? String).map { One(name: $0, address: p["addr"] as? String, host: p["ssh"] as? String) } }
         if checked {
             status = [:]
             for p in list { if let n = p["name"] as? String { status[n] = p["via"] is String ? .reachable : (p["why"] as? String)?.contains("Local Network") == true ? .blocked : .away } }
@@ -64,6 +69,13 @@ final class Computers {
         case .blocked: return c.ssh ? "Blocked by macOS, will try SSH" : "Blocked by macOS"
         case .away: return c.ssh ? "Offline, will try SSH" : "Offline"
         }
+    }
+
+    /// How Fwoop gets to it, for finding out what's wrong. The local network always comes first.
+    func routes(_ c: One) -> [String] {
+        let now = [.reachable, .checking].contains(status[c.name] ?? .checking)
+        let local = c.address.map { "Local network: \(now ? "" : "last at ")\($0)" } ?? "Local network: not reached yet"
+        return [local] + (c.host.map { ["SSH: \($0)"] } ?? [])
     }
 
     /// The name, then a green dot if it answers, or a few words if it doesn't.

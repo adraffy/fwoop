@@ -352,13 +352,18 @@ fn peers(home: &Home, a: &Args) -> Result<()> {
             })
             .collect()
     });
+    let now = home.peers()?; // Checking may have found one at a new address.
+    let addr = |p: &Peer| now.iter().find(|n| n.key == p.key).and_then(lan::shown_addr);
     let mut out = vec![];
     for (p, (via, why)) in list.iter().zip(found) {
         if a.json {
-            out.push(json!({"name": p.name, "ssh": p.ssh, "via": via, "why": why}));
+            out.push(json!({"name": p.name, "ssh": p.ssh, "addr": addr(p), "via": via, "why": why}));
         } else if a.check {
             match (via, why) {
-                (Some(v), _) => println!("{}: reachable over {v}", p.name),
+                (Some(v), _) => {
+                    let at = if v == "SSH" { p.ssh.clone() } else { addr(p) };
+                    println!("{}: reachable over {v} at {}", p.name, at.unwrap_or("an unknown address".into()))
+                }
                 (_, why) => println!("{}: not reachable ({})", p.name, why.unwrap_or("no answer".into())),
             }
         } else {

@@ -219,6 +219,12 @@ pub fn listen(port: u16) -> Result<TcpListener> {
     Ok(TcpListener::bind((any, port)).or_else(|_| TcpListener::bind((any, 0)))?)
 }
 
+/// The address a computer last answered at on the local network, without the port if it's the usual one.
+pub fn shown_addr(peer: &Peer) -> Option<String> {
+    let a = peer.last_addr.as_ref()?;
+    Some(a.strip_suffix(&format!(":{PORT}")).unwrap_or(a).to_string())
+}
+
 /// Tries the last known address, then searches.
 pub fn connect(home: &Home, peer: &Peer) -> Result<Secure> {
     let id = home.identity()?;
