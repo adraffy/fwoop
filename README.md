@@ -4,6 +4,8 @@
 
 Sends files, folders and text straight between your own computers, over the local network or SSH.
 
+<img src="mac/Icon/tour.png" alt="Four things Fwoop does. Copy on one Mac, then press Control-Option-V to paste on another. Drag a folder to the drop zone at the screen edge. Write a note that arrives as a file or on the other clipboard. See a transfer's percentage in the menu bar, with details in the menu.">
+
 ## Install on two Macs
 1. Run `mac/build.sh`, which makes `mac/build/Fwoop.app`. It needs [Rust](https://rustup.rs) and Apple's command line
    tools (`xcode-select --install`). The app only runs on Macs with the same kind of chip as the one that built it.

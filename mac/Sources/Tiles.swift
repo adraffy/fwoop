@@ -4,7 +4,7 @@ import AppKit
 final class TileView: NSView {
     let name: String
     private let onDrop: ([URL]) -> Void
-    private var hot = false { didSet { needsDisplay = true } }
+    var hot = false { didSet { needsDisplay = true } }
 
     init(name: String, onDrop: @escaping ([URL]) -> Void) {
         self.name = name
@@ -22,7 +22,7 @@ final class TileView: NSView {
         (hot ? NSColor.clear : NSColor.separatorColor).setStroke()
         shape.stroke()
         let ink = hot ? NSColor.white : NSColor.labelColor
-        let config = NSImage.SymbolConfiguration(pointSize: 28, weight: .regular).applying(.init(paletteColors: [ink]))
+        let config = NSImage.SymbolConfiguration(pointSize: 28, weight: .regular).applying(.init(paletteColors: hot ? [.controlAccentColor, ink] : [ink])) // The arrow, then its circle.
         if let icon = NSImage(systemSymbolName: hot ? "arrow.down.circle.fill" : "laptopcomputer", accessibilityDescription: nil)?
             .withSymbolConfiguration(config) {
             icon.draw(in: NSRect(x: bounds.midX - icon.size.width / 2, y: 46, width: icon.size.width, height: icon.size.height))

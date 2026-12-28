@@ -1,6 +1,6 @@
 #!/bin/sh
-# Turns AppIcon.svg into AppIcon.icns, and draws the README's pictures of the menu bar icon with the app's own
-# code. Only needed after changing either drawing.
+# Turns AppIcon.svg into AppIcon.icns, and draws the README's pictures of the menu bar icon and of how Fwoop works
+# (Tour.swift) with the app's own code. Only needed after changing how any of those look.
 set -e
 cd "$(dirname "$0")"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
@@ -55,3 +55,7 @@ for (page, r, g, b) in [("light", 0x1F, 0x23, 0x28), ("dark", 0xF0, 0xF6, 0xFC)]
 S
 swiftc ../Sources/MenuIcon.swift "$T/main.swift" -o "$T/menu"
 "$T/menu" menu
+
+mkdir "$T/tour" && cp Tour.swift "$T/tour/main.swift"
+swiftc -swift-version 5 $(ls ../Sources/*.swift | grep -v main.swift) "$T/tour/main.swift" -o "$T/draw-tour"
+"$T/draw-tour" tour.png

@@ -21,8 +21,8 @@ for how people use it.
   - `Tiles.swift`: the drop zone, with a tile for each computer
   - `AutoPaste.swift`: presses ⌘V after a paste arrives, when the Accessibility permission allows it
   - `MenuIcon.swift`: draws the menu bar icon in code: not paired, paired, moving and problem
-  - `mac/Icon/`: the app icon, and the README's pictures of the menu bar icon. Run `mac/Icon/make.sh` after changing
-    `AppIcon.svg` or `MenuIcon.swift`.
+  - `mac/Icon/`: the app icon, and the README's pictures of the menu bar icon and of how Fwoop works (`Tour.swift`).
+    Run `mac/Icon/make.sh` after changing `AppIcon.svg`, `MenuIcon.swift`, or how the menu, tiles or note window look.
 - `tests/`: end-to-end tests.
 
 ## Build and test
