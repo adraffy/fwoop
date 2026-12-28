@@ -459,7 +459,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     }
     /// Asks for an address. Empty means there isn't one, and nil that you cancelled. Tests replace it.
     lazy var askAddress: (_ name: String, _ now: String) -> String? = { [weak self] name, now in
-        guard let a = self?.alert("Address for \(name)", "On the same network, Fwoop finds it by itself. To reach it from anywhere else, enter its name or IP address, such as its Tailscale name. It uses port 47801. Add another, like name:5000, only if you've set one up." + (now.isEmpty ? "" : " To stop using an address, leave this empty."), "Save") else { return nil }
+        guard let a = self?.alert("Address for \(name)", "On the same network, Fwoop finds it by itself. To reach it from anywhere else, enter its name or IP address, such as its Tailscale name. \(PairWindow.portNote)" + (now.isEmpty ? "" : " To stop using an address, leave this empty."), "Save") else { return nil }
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         field.stringValue = now
         field.placeholderString = "mac.example.com"

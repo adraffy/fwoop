@@ -318,11 +318,14 @@ _ = run(far2, ["name", "Far Mac"]); far2.onEvent = { _ in }; far2.start(name: "F
 let wf = PairWindow(core: far2); var pairedFar = ""; wf.onPaired = { pairedFar = $0 }; wf.begin()
 code = ""; mine.run(["pair"], event: { code = $0["code"] as? String ?? code }) { _ in }; wait { !code.isEmpty }
 let tucked = wf.address.isHidden, tall = wf.window.contentView!.fittingSize; wf.awayButton.performClick(nil)
+save(wf.window.contentView!, "pair-away-empty", dark: false, keep: true)
 wf.field.stringValue = code; wf.pair()
-check("on another network, the window asks for an address before trying", tucked && !wf.address.isHidden && wf.field.isEnabled && wf.progress.stringValue.isEmpty && wf.window.contentView!.fittingSize == tall, "\(wf.progress.stringValue)")
+check("on another network, the window asks for an address before trying", tucked && !wf.address.isHidden && wf.field.isEnabled && wf.progress.stringValue.contains("port 47801") && wf.window.contentView!.fittingSize == tall, "\(wf.progress.stringValue)")
+wf.address.stringValue = "300.1"; wf.pair(); let usual = wf.progress.stringValue; wait { wf.field.isEnabled }
+check("it says which port it's using, unless you gave one", usual == "Connecting to 300.1 on port 47801…" && wf.progress.stringValue.contains("isn't a name"), "\(usual) \(wf.progress.stringValue)")
 wf.address.stringValue = "127.0.0.1:\(minePort)"; wf.pair(); let trying = wf.progress.stringValue
 save(wf.window.contentView!, "pair-away", dark: false, keep: true)
-let squashed = [wf.code, wf.field, wf.address, wf.awayButton].filter { $0.frame.height < $0.intrinsicContentSize.height - 0.5 }
+let squashed = [wf.code, wf.waiting, wf.progress, wf.field, wf.address, wf.awayButton].filter { $0.frame.height < $0.intrinsicContentSize.height - 0.5 }
 check("and everything in the window still fits", squashed.isEmpty, "\(squashed.map { ($0.frame.height, $0.intrinsicContentSize.height) })")
 wait(15) { !pairedFar.isEmpty }
 check("and pairs with a computer that a search can't find", trying == "Connecting to 127.0.0.1:\(minePort)…" && pairedFar == "Mine", "\(trying) \(pairedFar) \(wf.progress.stringValue)")

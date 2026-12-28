@@ -27,6 +27,9 @@ final class PairWindow: NSObject, NSWindowDelegate {
     private var showing: Process?, entering: Process?
     private var runsOut: Date?, timer: Timer?
     private var note = ""
+    /// The same as PORT in lan.rs.
+    static let port = 47801
+    static let portNote = "Fwoop uses TCP port \(port) there. Add a different one, like name:5000, only if you've set one up."
     /// The other computer is on another network, so it needs an address.
     private var away = false { didSet { describeEntry() } }
     private(set) var paired = false
@@ -142,7 +145,7 @@ final class PairWindow: NSObject, NSWindowDelegate {
             return say("That's this computer's own code. Enter the one showing on the other computer.", in: progress, bad: true)
         }
         busy(true)
-        say(away ? "Connecting to \(place)…" : "Looking for the other computer…", in: progress)
+        say(away ? "Connecting to \(place)\(place.contains(":") ? "" : " on port \(Self.port)")…" : "Looking for the other computer…", in: progress)
         var mine: Process?
         mine = core.run(["pair"] + (away ? ["--at", place] : []) + ["--", typed]) { [weak self] r in
             guard let self, self.entering === mine else { return }
@@ -169,7 +172,7 @@ final class PairWindow: NSObject, NSWindowDelegate {
 
     @objc private func toggleAway() {
         away.toggle()
-        say("", in: progress)
+        say(away ? Self.portNote : "", in: progress)
         window.makeFirstResponder(away && !field.stringValue.isEmpty ? address : field)
     }
 
@@ -225,7 +228,7 @@ final class PairWindow: NSObject, NSWindowDelegate {
         code.isSelectable = true
         codeButton.target = self
         codeButton.action = #selector(codeButtonPressed)
-        let help = text(NSTextField(wrappingLabelWithString: "On the other computer, open Fwoop, choose Pair, and enter this code. On another network, it needs this Mac's address too."), size: 11)
+        let help = text(NSTextField(wrappingLabelWithString: "On the other computer, open Fwoop, choose Pair, and enter this code. On another network, it also needs this Mac's address, and has to be able to reach TCP port \(Self.port) on it."), size: 11)
         help.textColor = .secondaryLabelColor
 
         field.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
