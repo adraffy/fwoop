@@ -1,20 +1,19 @@
 import AppKit
 
-/// A small message in the corner. When files arrive, drag them straight out of it.
+/// A small message in the corner, with Fwoop's icon so it's clear who it's from. When files arrive it shows theirs
+/// instead, and you can drag them straight out of it.
 final class ToastView: NSView, NSDraggingSource {
     private let files: [URL]
-    private let icon: NSImage
     var onClick: () -> Void = {}
 
-    init(title: String, detail: String, files: [URL], symbol: String) {
+    init(title: String, detail: String, files: [URL], problem: Bool = false) {
         self.files = files
-        icon = files.first.map { NSWorkspace.shared.icon(forFile: $0.path) }
-            ?? NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage()
         super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 68))
-        let picture = NSImageView(image: icon)
-        picture.imageScaling = .scaleProportionallyUpOrDown
-        picture.contentTintColor = .secondaryLabelColor
-        picture.unregisterDraggedTypes()
+        let picture = NSImageView(image: files.first.map { NSWorkspace.shared.icon(forFile: $0.path) } ?? NSApp.applicationIconImage)
+        let warning = NSImageView(image: NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Problem") ?? NSImage())
+        warning.symbolConfiguration = .init(paletteColors: [.black, .systemYellow])
+        warning.isHidden = !problem
+        for v in [picture, warning] { v.imageScaling = .scaleProportionallyUpOrDown; v.unregisterDraggedTypes() }
         let a = NSTextField(labelWithString: title), b = NSTextField(wrappingLabelWithString: detail)
         a.font = .systemFont(ofSize: 13, weight: .semibold)
         b.font = .systemFont(ofSize: 11)
@@ -22,10 +21,11 @@ final class ToastView: NSView, NSDraggingSource {
         b.maximumNumberOfLines = 2
         b.isSelectable = false
         a.lineBreakMode = .byTruncatingMiddle
-        picture.frame = NSRect(x: 14, y: 16, width: 36, height: 36)
+        picture.frame = files.isEmpty ? NSRect(x: 10, y: 12, width: 44, height: 44) : NSRect(x: 14, y: 16, width: 36, height: 36)
+        warning.frame = NSRect(x: 36, y: 9, width: 20, height: 20)
         a.frame = NSRect(x: 62, y: 40, width: 246, height: 18)
         b.frame = NSRect(x: 62, y: 8, width: 246, height: 30)
-        for v in [picture, a, b] { addSubview(v) }
+        for v in [picture, warning, a, b] { addSubview(v) }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -60,11 +60,11 @@ class Toast {
     private var panel: NSPanel?
     private var hide: DispatchWorkItem?
 
-    func show(_ title: String, _ detail: String, files: [URL] = [], symbol: String = "checkmark.circle", seconds: Double = 6) {
+    func show(_ title: String, _ detail: String, files: [URL] = [], problem: Bool = false, seconds: Double = 6) {
         hide?.cancel()
         panel?.orderOut(nil)
         guard let area = NSScreen.main?.visibleFrame else { return }
-        let view = ToastView(title: title, detail: detail, files: files, symbol: symbol)
+        let view = ToastView(title: title, detail: detail, files: files, problem: problem)
         let p = NSPanel(contentRect: NSRect(x: area.maxX - 332, y: area.maxY - 80, width: 320, height: 68),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.level = .statusBar

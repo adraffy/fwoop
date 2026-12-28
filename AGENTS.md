@@ -78,10 +78,13 @@ Run all of these after changing `core/`. Everything works with Apple's command l
 - **Menu words.** Short, and no computer names in actions: the checkmark or submenu says which one. End with … only when choosing the item isn't
   the last step: it needs more from the person, or always asks them to confirm. Only **Make Active** changes the active computer.
   A raised hand marks items that need a macOS permission.
+  A computer's **Address:** row opens the dialog that changes it, but has no …, because that would look like a cut-off address.
 - **The icon tells the truth.** Its warning clears by itself once the problem is gone. Check any change to it at
   18 by 18, in light and dark: stripes need thick bars and thin gaps to still look like an F.
 - **Progress lives in the menu.** A percentage beside the icon and a line at the top of the menu, with no extra window.
   The first `Dir` or `File` message carries the total. Older copies leave it out, so 0 means unknown.
+- **Notifications show who they're from.** Fwoop's icon, with a yellow warning on it for problems. Files that arrived show
+  their own icon, because that's what gets dragged.
 - **Sounds are for good news.** Up when something has been sent, down when something lands here, silent for problems. Keep
   them to about a quarter of a second. Nothing may depend on hearing one.
 - **No internet unless asked.** Only choosing **Check for Updates** contacts anything outside your own computers. It never

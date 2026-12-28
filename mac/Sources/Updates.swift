@@ -10,7 +10,9 @@ final class Updates {
     static let page = URL(string: "https://github.com/adraffy/fwoop/releases/latest")!
     static let question = URL(string: "https://api.github.com/repos/adraffy/fwoop/releases/latest")!
 
-    private let mine: String, fetch: Fetch
+    /// The version that's running.
+    let mine: String
+    private let fetch: Fetch
     private(set) var checking = false
 
     init(mine: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "", fetch: @escaping Fetch = Updates.ask) {

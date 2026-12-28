@@ -57,7 +57,7 @@ Computers that have an address stay usable. A note that doesn't send comes back,
 
 If macOS won't let Fwoop use Downloads, files go to a `Fwoop` folder in your home folder instead.
 
-To see if there's a newer version, choose **Check for Updates**. If there is one, it offers to open the download page.
+To see if there's a newer version, choose **Check for Updates**, which also shows the one you have. If there is one, it offers to open the download page.
 
 ## Command line
 Choose **Install Command Line Tool** to use `fwoop` in Terminal, with the same paired computers as the app:
@@ -78,7 +78,8 @@ On the same network, Fwoop finds your other computers by itself. Anywhere else, 
 to the other computer. [Tailscale](https://tailscale.com) is the easiest way to get one, because it works from anywhere
 without changing your router.
 
-- **Already paired:** choose **Add Address** in that computer's submenu.
+- **Already paired:** choose **Add Address** in that computer's submenu. To change or remove
+  it later, choose the address there.
 - **Not paired yet:** choose **Pair**, then **It's on another network**, and enter the address with the code.
   Both need a version after 0.1.2.
 

@@ -58,7 +58,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             self?.welcome(name)
             self?.listChanged(added: true)
         }
-        pairing.onFailed = { [weak self] why in self?.toast.show("Didn't pair", why, symbol: "exclamationmark.triangle") }
+        pairing.onFailed = { [weak self] why in self?.toast.show("Didn't pair", why, problem: true) }
 
         tiles.names = { [weak self] in self?.peers ?? [] }
         tiles.onDrop = { [weak self] name, urls in self?.send(urls.map(\.path), to: name) }
@@ -75,7 +75,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         let mods = controlKey | optionKey
         let ok = [Hotkeys.add(key: kVK_ANSI_V, modifiers: mods) { [weak self] in self?.paste(from: self?.active) },
                   Hotkeys.add(key: kVK_ANSI_N, modifiers: mods) { [weak self] in self?.write(to: self?.active) }]
-        if ok.contains(false) { toast.show("A shortcut is taken", "Another app already uses it. The menu still works.", symbol: "keyboard") }
+        if ok.contains(false) { toast.show("A shortcut is taken", "Another app already uses it. The menu still works.", problem: true) }
     }
 
     func applicationWillTerminate(_ n: Notification) {
@@ -99,7 +99,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             // Something small never showed up here, so there's nothing to take away.
             guard let id = e["id"] as? Int, let move = moves.arriving(id) else { return }
             moves.end(move)
-            if let why = e["problem"] as? String { toast.show("Didn't arrive", "From \(from): \(why)", symbol: "exclamationmark.triangle") }
+            if let why = e["problem"] as? String { toast.show("Didn't arrive", "From \(from): \(why)", problem: true) }
         case "peers":
             // Paired or forgotten outside this app: with the fwoop command. Or there may be a new way to reach one.
             let added = e["added"] as? String
@@ -113,7 +113,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             icon?.burst()
             sounds.play(.receive)
             Clipboard.write(text: e["text"] as? String ?? "")
-            toast.show("Text from \(from)", "It's on your clipboard.", symbol: "doc.on.clipboard")
+            toast.show("Text from \(from)", "It's on your clipboard.")
         case "received":
             let files = (e["paths"] as? [String] ?? []).map { URL(fileURLWithPath: $0) }
             guard let first = files.first else { return }
@@ -125,7 +125,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     }
 
     private func welcome(_ name: String) {
-        toast.show("Paired with \(name)", "Drag a file, and a drop zone appears at the edge of your screen.", symbol: "link")
+        toast.show("Paired with \(name)", "Drag a file, and a drop zone appears at the edge of your screen.")
     }
     private func listChanged(added: Bool) {
         // Ask about Downloads now, while you're here, not when the first file arrives.
@@ -166,7 +166,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
                 guard let path = j["path"] as? String else { return }
                 self?.inbox = URL(fileURLWithPath: path)
                 then(URL(fileURLWithPath: path))
-            case .failure(let e): self?.toast.show("Can't save received files", e.localizedDescription, symbol: "exclamationmark.triangle", seconds: 10)
+            case .failure(let e): self?.toast.show("Can't save received files", e.localizedDescription, problem: true, seconds: 10)
             }
         }
     }
@@ -217,14 +217,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
                 self?.sounds.play(.send)
                 self?.toast.show(say.title, say.detail, seconds: 3)
             case .failure(let e):
-                self?.toast.show("Didn't send", e.localizedDescription, symbol: "exclamationmark.triangle")
+                self?.toast.show("Send Failed", e.localizedDescription, problem: true)
                 failed()
             }
         }
     }
 
     private func paste(from name: String?) {
-        guard let name else { return toast.show("No computers yet", "Pair one from the Fwoop menu.", symbol: "link") }
+        guard let name else { return toast.show("No computers yet", "Pair one from the Fwoop menu.") }
         let start = AutoPaste.Start(), folder = finderFolder()
         let landing = folder ?? FileManager.default.temporaryDirectory.appendingPathComponent("Fwoop-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: landing, withIntermediateDirectories: true)
@@ -248,7 +248,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
                 Clipboard.write(files: files)
                 self.pasteHere(from: name, start, files: files)
             case .failure(let e):
-                self.toast.show("Couldn't paste", e.localizedDescription, symbol: "exclamationmark.triangle")
+                self.toast.show("Couldn't paste", e.localizedDescription, problem: true)
             }
         }
     }
@@ -257,9 +257,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     private func pasteHere(from name: String, _ start: AutoPaste.Start, files: [URL] = []) {
         AutoPaste.finish(start, text: files.isEmpty) { [weak self] pressed in
             if pressed {
-                self?.toast.show("From \(name)", "It's on your clipboard too.", files: files, symbol: "doc.on.clipboard", seconds: 2)
+                self?.toast.show("From \(name)", "It's on your clipboard too.", files: files, seconds: 2)
             } else if files.isEmpty {
-                self?.toast.show("Copied from \(name)", "Press ⌘V to paste it.", symbol: "doc.on.clipboard", seconds: 3)
+                self?.toast.show("Copied from \(name)", "Press ⌘V to paste it.", seconds: 3)
             } else {
                 self?.toast.show("Copied from \(name)", "Press ⌘V to paste, or drag it out.", files: files)
             }
@@ -274,7 +274,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     }
 
     private func write(to name: String?) {
-        guard let name else { return toast.show("No computers yet", "Pair one from the Fwoop menu.", symbol: "link") }
+        guard let name else { return toast.show("No computers yet", "Pair one from the Fwoop menu.") }
         pane.show(selected: name)
     }
 
@@ -287,11 +287,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     }
     func menuDidClose(_ menu: NSMenu) { openMenu = nil }
 
-    /// Gray lines at the end of a computer's submenu that say where it is.
+    /// The end of a computer's submenu: gray lines that say where it is, and the address you gave it, which you can choose to change.
     private func showRoutes(_ c: Computers.One, in sub: NSMenu) {
-        let mark = 1
-        sub.items.filter { $0.tag == mark }.forEach(sub.removeItem)
-        for i in [NSMenuItem.separator()] + computers.routes(c).map({ NSMenuItem(title: $0, action: nil, keyEquivalent: "") }) {
+        let mark = 1, old = sub.items.filter { $0.tag == mark }
+        let address = NSMenuItem(title: c.address.map { "Address: \($0)" } ?? "Add Address…", action: #selector(editAddress(_:)), keyEquivalent: "")
+        (address.target, address.representedObject) = (self, c.name)
+        address.toolTip = c.address == nil ? "For when it's on another network." : "Choose this to change or remove it."
+        let new = [NSMenuItem.separator()] + computers.routes(c).map({ NSMenuItem(title: $0, action: nil, keyEquivalent: "") }) + [address]
+        if old.map(\.title) == new.map(\.title) { return } // Leave it alone while someone may be pointing at it.
+        old.forEach(sub.removeItem)
+        for i in new {
             i.tag = mark
             sub.addItem(i)
         }
@@ -346,7 +351,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
                     sub.addItem(.separator())
                     add("Make Active", #selector(makeActive(_:)), value: p, to: sub)
                 }
-                add(c.address == nil ? "Add Address…" : "Change Address…", #selector(editAddress(_:)), value: p, to: sub)
                 add("Forget…", #selector(forget(_:)), value: p, to: sub)
                 showRoutes(c, in: sub)
                 i.submenu = sub
@@ -381,7 +385,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         add("Open at Login", #selector(toggleLogin))
         menu.items.last?.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(.separator())
-        if updates.checking { add("Checking for Updates", nil) } else { add("Check for Updates", #selector(checkForUpdates)) }
+        if updates.checking { add("Checking for Updates", nil) } else {
+            add("Check for Updates", #selector(checkForUpdates))
+            if !updates.mine.isEmpty { menu.items.last?.attributedTitle = .menu("Check for Updates", aside: "   " + updates.mine) }
+        }
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: ""))
     }
 
@@ -421,8 +428,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             switch r {
             case .success:
                 self?.inbox = url
-                self?.toast.show("Received files go to \(url.lastPathComponent)", "Files you already have stay where they are.", symbol: "folder", seconds: 4)
-            case .failure(let e): self?.toast.show("Couldn't change the folder", e.localizedDescription, symbol: "exclamationmark.triangle")
+                self?.toast.show("Received files go to \(url.lastPathComponent)", "Files you already have stay where they are.", seconds: 4)
+            case .failure(let e): self?.toast.show("Couldn't change the folder", e.localizedDescription, problem: true)
             }
         }
     }
@@ -430,7 +437,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         core.run(["replace"] + change) { [weak self] r in
             switch r {
             case .success(let j): if let on = j["on"] as? Bool { self?.replacing = on }
-            case .failure(let e): if !change.isEmpty { self?.toast.show("Couldn't change that", e.localizedDescription, symbol: "exclamationmark.triangle") }
+            case .failure(let e): if !change.isEmpty { self?.toast.show("Couldn't change that", e.localizedDescription, problem: true) }
             }
         }
     }
@@ -442,7 +449,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     @objc private func toggleLogin() {
         do {
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }
-        } catch { toast.show("Couldn't change that", error.localizedDescription, symbol: "exclamationmark.triangle") }
+        } catch { toast.show("Couldn't change that", error.localizedDescription, problem: true) }
     }
     @objc private func forget(_ i: NSMenuItem) {
         guard let name = i.representedObject as? String else { return }
@@ -452,7 +459,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     }
     /// Asks for an address. Empty means there isn't one, and nil that you cancelled. Tests replace it.
     lazy var askAddress: (_ name: String, _ now: String) -> String? = { [weak self] name, now in
-        guard let a = self?.alert("Address for \(name)", "On the same network, Fwoop finds it by itself. To reach it from anywhere else, enter its name or IP address, such as its Tailscale name. It uses port 47801. Add another, like name:5000, only if you've set one up.", "Save") else { return nil }
+        guard let a = self?.alert("Address for \(name)", "On the same network, Fwoop finds it by itself. To reach it from anywhere else, enter its name or IP address, such as its Tailscale name. It uses port 47801. Add another, like name:5000, only if you've set one up." + (now.isEmpty ? "" : " To stop using an address, leave this empty."), "Save") else { return nil }
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         field.stringValue = now
         field.placeholderString = "mac.example.com"
@@ -466,12 +473,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         core.run(["address", "--", name, typed.isEmpty ? "off" : typed]) { [weak self] r in
             self?.computers.check(changed: true)
             switch r {
-            case .failure(let e): self?.toast.show("Address not saved", e.localizedDescription, symbol: "exclamationmark.triangle", seconds: 10)
+            case .failure(let e): self?.toast.show("Address not saved", e.localizedDescription, problem: true, seconds: 10)
             case .success(let j):
-                guard let at = j["address"] as? String else { self?.toast.show("Address removed", "Fwoop only looks for \(name) on this network now.", symbol: "network"); return }
+                guard let at = j["address"] as? String else { self?.toast.show("Address removed", "Fwoop only looks for \(name) on this network now."); return }
                 if let why = j["why"] as? String {
-                    self?.toast.show("Saved, but it doesn't work right now", why.prefix(1).uppercased() + why.dropFirst() + ".", symbol: "exclamationmark.triangle", seconds: 12)
-                } else { self?.toast.show("\(name) answers at \(at)", "Fwoop uses this when it isn't on the same network.", symbol: "network") }
+                    self?.toast.show("Saved, but it doesn't work right now", why.prefix(1).uppercased() + why.dropFirst() + ".", problem: true, seconds: 12)
+                } else { self?.toast.show("\(name) answers at \(at)", "Fwoop uses this when it isn't on the same network.") }
             }
         }
     }
@@ -486,7 +493,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     /// macOS has no link straight to its Local Network page, so this opens the one above it.
     @objc private func allowNetwork() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension") { NSWorkspace.shared.open(url) }
-        toast.show("Choose Local Network, then switch on Fwoop", "If it's already on, switch it off and on again.", symbol: "network", seconds: 12)
+        toast.show("Choose Local Network, then switch on Fwoop", "If it's already on, switch it off and on again.", seconds: 12)
     }
 
     @objc private func allowAutoPaste() {
@@ -498,14 +505,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     }
 
     @objc private func installTool() {
-        if let why = tool.refusal { return toast.show("Can't install it", why, symbol: "exclamationmark.triangle", seconds: 10) }
+        if let why = tool.refusal { return toast.show("Can't install it", why, problem: true, seconds: 10) }
         let place = tool.place
         let a = alert("Install the fwoop command", "You can then type fwoop in Terminal to send, paste and pair, with the same paired computers as this app. It's a link to this app in \(place.folder), so it's always the same version.\(place.password ? " macOS asks for your password, because that folder is protected." : "")", "Install")
         guard a.runModal() == .alertFirstButtonReturn else { return }
         do {
             guard try tool.install() else { return }
-            toast.show("Type fwoop in Terminal", "macOS may ask to let Terminal use the local network the first time.", symbol: "terminal", seconds: 10)
-        } catch { toast.show("Couldn't install it", error.localizedDescription, symbol: "exclamationmark.triangle", seconds: 10) }
+            toast.show("Type fwoop in Terminal", "macOS may ask to let Terminal use the local network the first time.", seconds: 10)
+        } catch { toast.show("Couldn't install it", error.localizedDescription, problem: true, seconds: 10) }
     }
 
     /// Asks before opening the browser. Tests replace it, so no dialog or browser opens there.
@@ -519,7 +526,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             switch r {
             case .success(.newer(let new, let old)): self?.offer(new, old)
             case .success(.current(let v)): self?.toast.show("Fwoop is up to date", "\(v) is the newest version.")
-            case .failure(let e): self?.toast.show("Couldn't check for updates", e.localizedDescription, symbol: "exclamationmark.triangle", seconds: 10)
+            case .failure(let e): self?.toast.show("Couldn't check for updates", e.localizedDescription, problem: true, seconds: 10)
             }
         }
     }

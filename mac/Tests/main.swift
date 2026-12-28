@@ -227,19 +227,19 @@ let shownMenu = built()
 check("the active computer's actions come first, and it's checked", Array(shownMenu.dropFirst().prefix(5)) == ["Paste from", "Write…", "Send Files…", "✓MacBook  ●", "Windows PC   Blocked by macOS"], "\(shownMenu)")
 check("it only shows shortcuts that work from anywhere", menu.items.filter { !$0.keyEquivalent.isEmpty }.map { $0.keyEquivalent } == ["v", "n"])
 check("the green dot says Reachable to screen readers", menu.items.contains { $0.accessibilityLabel() == "MacBook, Reachable" && $0.toolTip == "Reachable" })
-check("another computer has the same actions, gray if it can't be reached", under("Windows PC") == ["-Paste from", "-Write…", "-Send Files…", "Make Active", "Add Address…", "Forget…", "-Local network: not reached yet"] && under("MacBook") == ["Add Address…", "Forget…", "-Local network: Book.local (192.0.2.7)"], "\(under("Windows PC")) \(under("MacBook"))")
+check("another computer has the same actions, gray if it can't be reached", under("Windows PC") == ["-Paste from", "-Write…", "-Send Files…", "Make Active", "Forget…", "-Local network: not reached yet", "Add Address…"] && under("MacBook") == ["Forget…", "-Local network: Book.local (192.0.2.7)", "Add Address…"], "\(under("Windows PC")) \(under("MacBook"))")
 let far = root.appendingPathComponent("far")
 try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"Old Mac\",\"why\":\"no answer\"},{\"name\":\"Server\",\"address\":\"server.example.com\",\"addr\":\"192.0.2.9:5000\",\"why\":\"no answer\"},{\"name\":\"Travel\",\"addr\":\"192.0.2.10\",\"via\":\"address\",\"at\":\"198.51.100.4\"}]}'\n".write(to: far, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: far.path)
 let apart = Computers(core: Core(helper: far)); apart.check(); wait { apart.all.contains { apart.describe($0).hasPrefix("Offline") } }
 let farRows = apart.all.map { c in let i = NSMenuItem(); apart.fill(i, c); return i }
 check("one that doesn't answer is offline, and says why that might be", farRows.map { $0.attributedTitle!.string } == ["Old Mac   Offline", "Server   Offline", "Travel  ●"] && farRows.prefix(2).allSatisfy { $0.toolTip?.contains("asleep") == true } && apart.usable("Old Mac"), "\(farRows.map { $0.attributedTitle!.string })")
-check("its submenu says where it was, and any other address", apart.all.map { apart.routes($0) } == [["Local network: not reached yet"], ["Local network: last at 192.0.2.9:5000", "Address: server.example.com"], ["Local network: last at 192.0.2.10", "Address: 198.51.100.4"]], "\(apart.all.map { apart.routes($0) })")
+check("its submenu says where it was, and where it was reached instead", apart.all.map { apart.routes($0) } == [["Local network: not reached yet"], ["Local network: last at 192.0.2.9:5000"], ["Local network: last at 192.0.2.10", "Reached at: 198.51.100.4"]], "\(apart.all.map { apart.routes($0) })")
 let roaming = root.appendingPathComponent("roaming")
 try! "#!/bin/sh\ncase \"$*\" in *--check*) while [ ! -e \"$0.go\" ]; do sleep 0.05; done; echo '{\"peers\":[{\"name\":\"MacBook\",\"via\":\"lan\",\"addr\":\"192.0.2.44\"}]}';; *) echo '{\"peers\":[{\"name\":\"MacBook\",\"addr\":\"192.0.2.7\"}]}';; esac\n".write(to: roaming, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roaming.path)
 let moving = App(core: Core(helper: roaming), settings: UserDefaults(suiteName: suite)!, tool: tool), movingMenu = NSMenu()
-func at() -> String? { movingMenu.items.first { $0.submenu != nil && $0.title != "Drop Zone" }?.submenu?.items.last?.title }
+func at() -> String? { movingMenu.items.first { $0.submenu != nil && $0.title != "Drop Zone" }?.submenu?.items.last { $0.action == nil }?.title }
 moving.menuNeedsUpdate(movingMenu); moving.menuWillOpen(movingMenu); wait { at() == "Local network: 192.0.2.7" }; let first7 = at()
 FileManager.default.createFile(atPath: roaming.path + ".go", contents: nil); wait { at() == "Local network: 192.0.2.44" }
 check("the address updates while the menu is open", first7 == "Local network: 192.0.2.7" && at() == "Local network: 192.0.2.44" && movingMenu.items.first { $0.submenu != nil }!.submenu!.items.filter { $0.title.hasPrefix("Local") }.count == 1, "\(first7 ?? "-") \(at() ?? "-")")
@@ -299,7 +299,7 @@ try! "#!/bin/sh\necho '{\"event\":\"progress\",\"bytes\":5,\"total\":10,\"name\"
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cutOff.path)
 check("a send that stops halfway isn't called a success", run(Core(helper: cutOff), ["send"]).1 == "Fwoop stopped unexpectedly")
 // Pairing and forgetting outside the app, as the fwoop command does. The app hears about it from the core.
-final class SilentToast: Toast { var said: [String] = []; override func show(_ title: String, _ detail: String, files: [URL], symbol: String, seconds: Double) { said.append(title) } }
+final class SilentToast: Toast { var said: [String] = []; override func show(_ title: String, _ detail: String, files: [URL], problem: Bool, seconds: Double) { said.append(title) } }
 let mine = computer("mine"), guest = computer("guest"), told = SilentToast()
 let watching = App(core: mine, settings: UserDefaults(suiteName: suite)!, tool: tool, toast: told), watchingMenu = NSMenu()
 watching.icon = MenuIcon { _ in }
@@ -331,14 +331,14 @@ check("both can then reach each other", rows().contains("✓Far Mac  ●"), "\(r
 func farItems() -> [NSMenuItem] { _ = rows(); return watchingMenu.items.first { $0.title.hasPrefix("Far Mac") }?.submenu?.items ?? [] }
 func giveAddress(_ s: String?) -> String? { // Returns the message about it.
     var was = ""; let n = told.said.count; watching.askAddress = { was = $1; return s }
-    guard let i = farItems().first(where: { $0.title.contains("Address…") }) else { return "no item" }
+    guard let i = farItems().first(where: { $0.title.contains("Address") && $0.isEnabled }) else { return "no item" }
     NSApp.sendAction(i.action!, to: i.target, from: i); if s == nil || s == was { wait(0.3) { false } } else { wait { told.said.count > n } }
     return told.said.count > n ? told.said.last : nil
 }
 let firstTitle = farItems().map(\.title), cancelled = giveAddress(nil), refused = giveAddress("300.1")
 check("the menu can add an address, and says why one won't do", firstTitle.contains("Add Address…") && cancelled == nil && refused == "Address not saved", "\(firstTitle) \(cancelled ?? "-") \(refused ?? "-")")
-let kept = giveAddress(" 127.0.0.1:1 "), changed = farItems().map(\.title)
-check("one that doesn't answer is saved anyway, and says so", kept == "Saved, but it doesn't work right now" && changed.contains("Change Address…") && changed.contains("Address: 127.0.0.1:1"), "\(kept ?? "-") \(changed)")
+let kept = giveAddress(" 127.0.0.1:1 "); wait { farItems().contains { $0.title == "Address: 127.0.0.1:1" } }; let changed = farItems().map(\.title)
+check("one that doesn't answer is saved anyway, and its row is how to change it", kept == "Saved, but it doesn't work right now" && !changed.contains("Add Address…") && changed.last == "Address: 127.0.0.1:1", "\(kept ?? "-") \(changed)")
 let gone1 = giveAddress(""); wait { farItems().contains { $0.title == "Add Address…" } }
 check("and an address can be taken away", gone1 == "Address removed" && farItems().contains { $0.title == "Add Address…" }, "\(gone1 ?? "-") \(farItems().map(\.title))")
 far2.stop(); mine.stop()
@@ -359,7 +359,7 @@ check("Fwoop never asks about updates by itself", questions.isEmpty)
 let pick = updateItem(); NSApp.sendAction(pick.action!, to: pick.target, from: pick)
 let during = updateItem(); check("the menu says when it's checking, and can't ask twice", during.title == "Checking for Updates" && during.action == nil && questions.count == 1)
 reply?(Data(#"{"tag_name":"v0.10.0","html_url":"https://example.com/bad"}"#.utf8), HTTPURLResponse(url: Updates.question, statusCode: 200, httpVersion: nil, headerFields: nil), nil); wait { !offers.isEmpty }
-check("a newer version is offered, with nothing about you in the question", offers == ["0.10.0 over 0.9.0"] && news.said.isEmpty && updateItem().title == "Check for Updates" && questions[0].url == Updates.question && questions[0].value(forHTTPHeaderField: "User-Agent") == "Fwoop" && questions[0].httpBody == nil, "\(offers)")
+check("a newer version is offered, with nothing about you in the question", offers == ["0.10.0 over 0.9.0"] && news.said.isEmpty && updateItem().title == "Check for Updates   0.9.0" && questions[0].url == Updates.question && questions[0].value(forHTTPHeaderField: "User-Agent") == "Fwoop" && questions[0].httpBody == nil, "\(offers)")
 for tag in ["v0.9.0", "v0.8.12"] { chooseUpdate(200, "{\"tag_name\":\"\(tag)\"}") }
 check("the same or an older version is up to date", news.said == ["Fwoop is up to date", "Fwoop is up to date"] && offers.count == 1, "\(news.said)")
 news.said = []; chooseUpdate(200, "<html>"); chooseUpdate(200, #"{"tag_name":"v9; rm"}"#); chooseUpdate(403, "{}"); chooseUpdate(500, ""); chooseUpdate(0, "", URLError(.notConnectedToInternet))
@@ -381,7 +381,7 @@ noisy.transfer(["good"], to: "MacBook"); wait { hush.said.count == 1 }
 noisy.handle(arrival)
 check("a send goes up and an arrival comes down", heard == [.send, .receive] && hush.said == ["Sent to MacBook", "a"] && soundsItem().state == .on, "\(heard) \(hush.said)")
 noisy.transfer(["bad"], to: "MacBook"); wait { hush.said.count == 3 }
-check("a problem makes no sound", heard.count == 2 && hush.said.last == "Didn't send", "\(heard) \(hush.said)")
+check("a problem makes no sound", heard.count == 2 && hush.said.last == "Send Failed", "\(heard) \(hush.said)")
 flip(); noisy.handle(arrival)
 check("switching sounds off keeps it quiet, and the message still shows", heard.count == 2 && hush.said.count == 4 && soundsItem().state == .off && !Sounds(settings: prefs).on, "\(heard)")
 flip(); check("switching them on plays one", heard == [.send, .receive, .receive] && soundsItem().state == .on, "\(heard)")
@@ -420,8 +420,12 @@ save(lines, "menu-computers", dark: false)
 let sides = NSStackView(views: zone.map { let r = NSStackView(views: [NSImageView(image: $0.image!), NSTextField(labelWithString: $0.title)]); r.orientation = .horizontal; return r })
 sides.orientation = .vertical; sides.alignment = .leading; sides.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10); sides.frame = NSRect(origin: .zero, size: sides.fittingSize)
 save(sides, "menu-drop-zone", dark: false)
-save(ToastView(title: "Quarterly report final version 3.pdf", detail: "From MacBook. Drag it out, or click to see it.", files: [URL(fileURLWithPath: image)], symbol: ""), "toast", dark: false)
-save(ToastView(title: "Didn't send", detail: "can't reach MacBook: not found on this network", files: [], symbol: "exclamationmark.triangle"), "toast-error", dark: true)
+save(ToastView(title: "Quarterly report final version 3.pdf", detail: "From MacBook. Drag it out, or click to see it.", files: [URL(fileURLWithPath: image)]), "toast", dark: false)
+app.applicationIconImage = NSImage(contentsOfFile: "mac/Icon/AppIcon.icns")
+save(ToastView(title: "Sent to MacBook", detail: "Quarterly report.pdf", files: []), "toast-sent", dark: false)
+save(ToastView(title: "Sent to MacBook", detail: "Quarterly report.pdf", files: []), "toast-sent-dark", dark: true)
+save(ToastView(title: "Send Failed", detail: "can't reach MacBook: not found on this network", files: [], problem: true), "toast-error-light", dark: false)
+save(ToastView(title: "Send Failed", detail: "can't reach MacBook: not found on this network", files: [], problem: true), "toast-error", dark: true)
 let writing = PastePane(); writing.names = { ["MacBook"] }; writing.refresh(selected: nil); writing.panel.alphaValue = 0
 var sent: PastePane.Item?; writing.onSend = { sent = $1 }
 func button(_ v: NSView) -> NSButton? { (v as? NSButton).flatMap { $0.title == "Send" ? $0 : nil } ?? v.subviews.lazy.compactMap(button).first }

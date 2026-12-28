@@ -116,7 +116,7 @@ final class PastePane: NSObject {
             text.string = text.string.isEmpty ? s : s + "\n\n" + text.string
         }
         if who.itemTitles.contains(name) { who.selectItem(withTitle: name) }
-        hint.stringValue = "That didn't send. Return tries again."
+        hint.stringValue = "Send failed. Return tries again."
         panel.orderFrontRegardless()
     }
 

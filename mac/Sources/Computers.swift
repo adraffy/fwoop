@@ -83,19 +83,14 @@ final class Computers {
     func routes(_ c: One) -> [String] {
         let now = [.reachable, .checking].contains(status[c.name] ?? .checking) && elsewhere[c.name] == nil
         let local = c.ip.map { ip in "Local network: \(now ? "" : "last at ")" + (c.host.map { "\($0) (\(ip))" } ?? ip) }
-        let other = (c.address ?? elsewhere[c.name]).map { "Address: \($0)" }
-        return [local ?? "Local network: not reached yet", other].compactMap { $0 }
+        // Somewhere it was found without being told, such as where it last connected from.
+        let found = elsewhere[c.name].flatMap { $0 == c.address ? nil : "Reached at: \($0)" }
+        return [local ?? "Local network: not reached yet", found].compactMap { $0 }
     }
 
     /// The name, then a green dot if it answers, or a few words if it doesn't.
     func title(_ c: One) -> NSAttributedString {
-        let s = NSMutableAttributedString(string: c.name, attributes: [.font: NSFont.menuFont(ofSize: 0)])
-        let here = status[c.name] == .reachable
-        s.append(NSAttributedString(string: here ? "  ●" : "   " + describe(c), attributes: [
-            .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
-            .foregroundColor: here ? NSColor.systemGreen : NSColor.secondaryLabelColor,
-        ]))
-        return s
+        status[c.name] == .reachable ? .menu(c.name, aside: "  ●", .systemGreen) : .menu(c.name, aside: "   " + describe(c))
     }
 
     /// Fills in a computer's row in the menu. The dot also says "Reachable" to screen readers and when pointed at.

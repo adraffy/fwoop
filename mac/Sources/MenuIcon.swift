@@ -9,6 +9,16 @@ extension NSMenuItem {
     }
 }
 
+extension NSAttributedString {
+    /// A menu item's words, then something small beside them. The right edge belongs to shortcuts and badges, and a
+    /// badge looks like something new.
+    static func menu(_ title: String, aside: String, _ color: NSColor = .secondaryLabelColor) -> NSAttributedString {
+        let s = NSMutableAttributedString(string: title, attributes: [.font: NSFont.menuFont(ofSize: 0)])
+        s.append(NSAttributedString(string: aside, attributes: [.font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: color]))
+        return s
+    }
+}
+
 /// The menu bar icon: a leaning F cut from a sheet of paper. It's striped until a computer is paired,
 /// then solid. Speed lines stream off it while something is moving, and "!" means something's wrong.
 final class MenuIcon {
