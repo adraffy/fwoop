@@ -83,13 +83,16 @@ pub fn answer_searches(answer: Answer, port: u16, stop: impl Fn() -> bool) -> Re
     s.set_reuse_port(true)?;
     s.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, find_port())).into())?;
     let udp: UdpSocket = s.into();
-    udp.set_read_timeout(Some(Duration::from_millis(500)))?;
+    // An answer goes out as soon as someone asks. This is only how often to look up when nobody does: rarely
+    // for the helper, which runs all day on a battery, and often while showing a code, to stop soon after.
+    let nap = if matches!(answer, Answer::Pairing) { Duration::from_millis(500) } else { Duration::from_secs(5) };
+    udp.set_read_timeout(Some(nap))?;
     let mut joined = HashSet::new();
     let mut looked: Option<Instant> = None;
     let mut buf = [0u8; 64];
     while !stop() {
         // Networks come and go: a laptop wakes up in a hotel. Keep checking.
-        if looked.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+        if looked.is_none_or(|t| t.elapsed() > Duration::from_secs(4)) {
             let now: HashSet<_> = interfaces().into_iter().map(|(ip, _)| ip).collect();
             joined.retain(|ip| now.contains(ip));
             for ip in now {

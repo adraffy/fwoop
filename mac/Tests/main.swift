@@ -212,7 +212,7 @@ try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"Old Mac\",\"why\":\"no answer\"},
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: far.path)
 let apart = Computers(core: Core(helper: far)); apart.check(); wait { apart.all.contains { apart.describe($0).hasPrefix("Offline") } }
 let farRows = apart.all.map { c in let i = NSMenuItem(); apart.fill(i, c); return i }
-check("one that doesn't answer is offline, and says why that might be", farRows.map { $0.attributedTitle!.string } == ["Old Mac  ○ Offline", "Server  ○ Offline, will try SSH"] && farRows.allSatisfy { $0.toolTip?.contains("asleep") == true } && apart.usable("Old Mac"), "\(farRows.map { $0.attributedTitle!.string })")
+check("one that doesn't answer is offline, and says why that might be", farRows.map { $0.attributedTitle!.string } == ["Old Mac   Offline", "Server   Offline, will try SSH"] && farRows.allSatisfy { $0.toolTip?.contains("asleep") == true } && apart.usable("Old Mac"), "\(farRows.map { $0.attributedTitle!.string })")
 // What's moving, with reports like the ones the core sends. The menu stays built throughout, as when it's open.
 func fromCore(_ e: JSON) -> JSON { try! JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: e)) as! JSON }
 func report(_ id: Int, _ bytes: Int64, _ total: Int64) -> JSON { fromCore(["event": "receiving", "id": id, "from": "MacBook", "bytes": bytes, "total": total, "name": "movie.mov"]) }

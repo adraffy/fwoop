@@ -66,11 +66,11 @@ final class Computers {
         }
     }
 
-    /// The name, then a green dot if it answers, an empty one if it's offline, or a few words.
+    /// The name, then a green dot if it answers, or a few words if it doesn't.
     func title(_ c: One) -> NSAttributedString {
         let s = NSMutableAttributedString(string: c.name, attributes: [.font: NSFont.menuFont(ofSize: 0)])
-        let here = status[c.name] == .reachable, away = status[c.name] == .away
-        s.append(NSAttributedString(string: here ? "  ●" : away ? "  ○ " + describe(c) : "   " + describe(c), attributes: [
+        let here = status[c.name] == .reachable
+        s.append(NSAttributedString(string: here ? "  ●" : "   " + describe(c), attributes: [
             .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
             .foregroundColor: here ? NSColor.systemGreen : NSColor.secondaryLabelColor,
         ]))
