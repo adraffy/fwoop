@@ -49,3 +49,7 @@ be able to log in with a key. Fwoop tries the local network first, then SSH.
 - `mac/`: Swift. Menu bar, shortcuts, tiles, note window and clipboard. It runs the core and swaps JSON lines
   with it, which is how a Windows app would work too.
 - `tests/run.py` checks the core. `tests/app.sh` checks the Mac app.
+
+## License
+
+[MIT](LICENSE)
