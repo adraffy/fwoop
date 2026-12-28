@@ -46,6 +46,8 @@ Run all of these after changing `core/`. Everything works with Apple's command l
   Everything must still work without the Accessibility permission: it waits on the clipboard.
 - **Gray out only what can't work.** A blocked network doesn't matter to a computer that also has SSH. Shortcuts still
   try, and then give the reason. Never lose what someone wrote because it didn't send.
+- **Menu words.** Name the computer: "Paste from MBP 2025", not "Paste". End with … only when choosing the item isn't
+  the last step: it needs more from the person, or always asks them to confirm. Only **Make Active** changes the active computer.
 - **The icon tells the truth.** Its warning clears by itself once the problem is gone. Check any change to it at
   18 by 18, in light and dark: stripes need thick bars and thin gaps to still look like an F.
 - **Say the real reason.** A blocked network, a refused connection and a wrong code are different messages.

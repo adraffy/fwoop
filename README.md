@@ -24,7 +24,8 @@ To paste in one step, choose **Enable One-Step Paste** and switch on Fwoop under
 Without it, Fwoop puts things on your clipboard and you press Command-V. You also do that if you switch apps
 while it's fetching, or if it takes more than 5 seconds. Each new build needs this switched on again.
 
-The menu lists your paired computers and shows whether each one can be reached on this network.
+The menu lists your paired computers and shows whether each one can be reached on this network. The one with the
+checkmark is active: the shortcuts use it. To switch, choose **Make Active** under another one.
 
 The menu bar icon shows how things are:
 

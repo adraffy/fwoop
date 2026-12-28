@@ -193,6 +193,23 @@ if !AutoPaste.allowed { // True on most Macs that run these tests, and the case 
     check("without permission, it's left for you to paste", pressed == false)
 }
 
+// The menu, built by the real app but never shown
+let two = root.appendingPathComponent("two")
+try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"MacBook\",\"via\":\"lan\"},{\"name\":\"Windows PC\",\"why\":\"Local Network\"}]}'\n".write(to: two, atomically: true, encoding: .utf8)
+try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: two.path)
+let suite = "fwoop-test-\(UUID().uuidString)", whole = App(core: Core(helper: two), settings: UserDefaults(suiteName: suite)!), menu = NSMenu()
+func titles(_ m: NSMenu) -> [String] { m.update(); return m.items.filter { !$0.isSeparatorItem }.map { ($0.isEnabled ? "" : "-") + ($0.state == .on ? "✓" : "") + ($0.attributedTitle?.string ?? $0.title) } }
+func built() -> [String] { whole.menuNeedsUpdate(menu); return titles(menu) }
+func under(_ s: String) -> [String] { menu.items.first { ($0.attributedTitle?.string ?? "").hasPrefix(s) }.map { titles($0.submenu!) } ?? [] }
+whole.menuWillOpen(menu); wait { built().contains { $0.contains("Reachable") } }
+let shownMenu = built()
+check("the active computer's actions come first, and it's checked", Array(shownMenu.dropFirst().prefix(5)) == ["Paste from MacBook", "Write to MacBook…", "Send Files to MacBook…", "✓MacBook   Reachable", "Windows PC   Blocked by macOS"], "\(shownMenu)")
+check("another computer has the same actions, gray if it can't be reached", under("Windows PC") == ["-Paste from Windows PC", "-Write to Windows PC…", "-Send Files to Windows PC…", "Make Active", "Forget…"] && under("MacBook") == ["Forget…"], "\(under("Windows PC")) \(under("MacBook"))")
+let make = menu.items.compactMap(\.submenu).flatMap(\.items).first { $0.title == "Make Active" }!
+NSApp.sendAction(make.action!, to: make.target, from: make)
+check("making it active moves the checkmark and the actions", built().contains("-Paste from Windows PC") && built().contains("✓Windows PC   Blocked by macOS") && under("MacBook").first == "Paste from MacBook", "\(built())")
+whole.menuDidClose(menu); UserDefaults.standard.removePersistentDomain(forName: suite)
+
 // The menu bar icon
 var shown: [NSImage] = []
 let icon = MenuIcon { shown.append($0) }

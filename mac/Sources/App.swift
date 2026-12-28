@@ -3,7 +3,7 @@ import Carbon.HIToolbox
 import ServiceManagement
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
-    private let core = Core(helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/fwoop"))
+    private let core: Core, settings: UserDefaults
     private lazy var computers = Computers(core: core)
     private lazy var pairing = PairWindow(core: core)
     private let toast = Toast(), tiles = Tiles(), pane = PastePane()
@@ -16,10 +16,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     private var problem: String? { didSet { showState() } }
     private var busy = 0
 
-    /// The computer you used last, so the shortcuts never need to ask.
-    private var favourite: String? {
-        get { UserDefaults.standard.string(forKey: "favourite").flatMap { peers.contains($0) ? $0 : nil } ?? peers.first }
-        set { UserDefaults.standard.set(newValue, forKey: "favourite") }
+    /// The active computer: the one with the checkmark, which the shortcuts and the top of the menu use.
+    /// Only choosing another one changes it, so a shortcut never goes somewhere you don't expect.
+    private var active: String? {
+        get { settings.string(forKey: "favourite").flatMap { peers.contains($0) ? $0 : nil } ?? peers.first }
+        set { settings.set(newValue, forKey: "favourite") }
+    }
+
+    init(core: Core = Core(helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/fwoop")), settings: UserDefaults = .standard) {
+        self.core = core
+        self.settings = settings
+        super.init()
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -58,8 +65,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             }
         }
         let mods = controlKey | optionKey
-        let ok = [Hotkeys.add(key: kVK_ANSI_V, modifiers: mods) { [weak self] in self?.pasteFromOther() },
-                  Hotkeys.add(key: kVK_ANSI_N, modifiers: mods) { [weak self] in self?.openPane() }]
+        let ok = [Hotkeys.add(key: kVK_ANSI_V, modifiers: mods) { [weak self] in self?.paste(from: self?.active) },
+                  Hotkeys.add(key: kVK_ANSI_N, modifiers: mods) { [weak self] in self?.write(to: self?.active) }]
         if ok.contains(false) { toast.show("A shortcut is taken", "Another app already uses it. The menu still works.", symbol: "keyboard") }
     }
 
@@ -109,7 +116,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         icon.paired = !peers.isEmpty
         icon.problem = problem != nil || computers.blocked
         item.button?.toolTip = problem ?? (computers.blocked ? "macOS is keeping Fwoop off the local network"
-            : favourite.map { "Fwoop: paired with \(peers.count == 1 ? $0 : "\(peers.count) computers, using \($0)")" } ?? "Fwoop: no computers paired yet")
+            : active.map { "Fwoop: paired with \(peers.count == 1 ? $0 : "\(peers.count) computers, using \($0)")" } ?? "Fwoop: no computers paired yet")
     }
 
     private func computersChanged(list changed: Bool) {
@@ -144,8 +151,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     }
 
     private func transfer(_ args: [String], input: String? = nil, to name: String, failed: @escaping () -> Void = {}) {
-        favourite = name
-        showState()
         started(with: name)
         core.run(args, input: input, event: { [weak self] in self?.progress($0, with: name) }) { [weak self] r in
             self?.finished()
@@ -162,8 +167,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         }
     }
 
-    @objc private func pasteFromOther() {
-        guard let name = favourite else { return toast.show("No computers yet", "Pair one from the Fwoop menu.", symbol: "link") }
+    private func paste(from name: String?) {
+        guard let name else { return toast.show("No computers yet", "Pair one from the Fwoop menu.", symbol: "link") }
         let start = AutoPaste.Start(), folder = finderFolder()
         let landing = folder ?? FileManager.default.temporaryDirectory.appendingPathComponent("Fwoop-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: landing, withIntermediateDirectories: true)
@@ -207,9 +212,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         return script?.executeAndReturnError(nil).stringValue.map { URL(fileURLWithPath: $0) }
     }
 
-    @objc private func openPane() {
-        guard !peers.isEmpty else { return toast.show("No computers yet", "Pair one from the Fwoop menu.", symbol: "link") }
-        pane.show(selected: favourite)
+    private func write(to name: String?) {
+        guard let name else { return toast.show("No computers yet", "Pair one from the Fwoop menu.", symbol: "link") }
+        pane.show(selected: name)
     }
 
     // MARK: Menu
@@ -223,9 +228,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     /// Grays out what can't work now. The shortcuts still try, and then say what's wrong.
     func validateMenuItem(_ i: NSMenuItem) -> Bool {
         switch i.action {
-        case #selector(pasteFromOther): return favourite.map(computers.usable) ?? false
-        case #selector(openPane): return peers.contains(where: computers.usable)
-        case #selector(chooseFiles(_:)): return (i.representedObject as? String).map(computers.usable) ?? false
+        case #selector(pasteFrom(_:)), #selector(writeTo(_:)), #selector(chooseFiles(_:)):
+            return (i.representedObject as? String).map(computers.usable) ?? false
         default: return true
         }
     }
@@ -241,19 +245,28 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             i.representedObject = value
             (m ?? menu).addItem(i)
         }
+        /// What you can do with a computer. The active one's are at the top, with the shortcuts.
+        func addActions(_ name: String, to m: NSMenu? = nil) {
+            let first = m == nil
+            add("Paste from \(name)", #selector(pasteFrom(_:)), key: first ? "v" : "", mods: first ? [.control, .option] : [], value: name, to: m)
+            add("Write to \(name)…", #selector(writeTo(_:)), key: first ? "n" : "", mods: first ? [.control, .option] : [], value: name, to: m)
+            add("Send Files to \(name)…", #selector(chooseFiles(_:)), value: name, to: m)
+        }
         if let problem { add(problem, nil); menu.addItem(.separator()) }
         if menuBlocked { add("Allow Local Network…", #selector(allowNetwork)); menu.addItem(.separator()) }
-        if let favourite {
-            add("Paste from \(favourite)", #selector(pasteFromOther), key: "v", mods: [.control, .option])
-            add("Write…", #selector(openPane), key: "n", mods: [.control, .option])
+        if let active {
+            addActions(active)
             menu.addItem(.separator())
             for c in computers.all {
                 let p = c.name, i = NSMenuItem(title: p, action: nil, keyEquivalent: ""), sub = NSMenu()
                 i.attributedTitle = computers.title(c)
                 rows[p] = i
-                i.state = p == favourite && peers.count > 1 ? .on : .off
-                add("Send…", #selector(chooseFiles(_:)), value: p, to: sub)
-                if peers.count > 1 { add("Use for Shortcuts", #selector(setFavourite(_:)), value: p, to: sub) }
+                i.state = p == active ? .on : .off
+                if p != active {
+                    addActions(p, to: sub)
+                    sub.addItem(.separator())
+                    add("Make Active", #selector(makeActive(_:)), value: p, to: sub)
+                }
                 add("Forget…", #selector(forget(_:)), value: p, to: sub)
                 i.submenu = sub
                 menu.addItem(i)
@@ -292,8 +305,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         NSApp.activate(ignoringOtherApps: true)
         if open.runModal() == .OK { send(open.urls.map(\.path), to: name) }
     }
-    @objc private func setFavourite(_ i: NSMenuItem) {
-        favourite = i.representedObject as? String
+    @objc private func pasteFrom(_ i: NSMenuItem) { paste(from: i.representedObject as? String) }
+    @objc private func writeTo(_ i: NSMenuItem) { write(to: i.representedObject as? String) }
+    @objc private func makeActive(_ i: NSMenuItem) {
+        active = i.representedObject as? String
         showState()
     }
     @objc private func moveTiles(_ i: NSMenuItem) {
