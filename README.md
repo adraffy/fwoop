@@ -1,0 +1,37 @@
+# Fwoop
+
+Sends files, folders and text straight between your own computers, over the local network or SSH.
+
+## Install on two Macs
+1. Run `mac/build.sh`, or use `mac/build/Fwoop.zip` (Apple silicon only).
+2. Move `Fwoop.app` to `/Applications` on each Mac. It isn't from a registered developer, so the second
+   Mac blocks it at first: open it once, then choose Open Anyway in System Settings > Privacy & Security.
+3. Click the arrows in the menu bar. Choose **Pair a Computer > Show a Code** on one Mac and
+   **Enter a Code** on the other.
+4. On both, choose **Let Other Computers Paste From Here** and allow Fwoop.
+
+## Use
+| Do this | Result |
+|---|---|
+| Copy on one Mac, press Control-Option-V on the other | Files land in the Finder folder you're looking at. Otherwise they go on your clipboard. |
+| Drag files, drop them on the tile at the screen edge | They arrive in the `Fwoop` folder in your home folder. |
+| Press Control-Option-N | Type or paste a note or picture. It arrives as a file. |
+
+## SSH
+Choose **Pair a Computer > Use SSH** and enter `user@host`. Fwoop must be installed there, and you must
+be able to log in with a key. Fwoop tries the local network first, then SSH.
+
+## Security
+- Pairing saves each computer's public key. Addresses are only hints about where to look.
+- Local connections use the Noise protocol (X25519, AES-256-GCM, SHA-256). Unpaired computers get no answer.
+- The pairing code works once, for 3 minutes, and stops after 5 wrong tries.
+- Searching the network sends random-looking data, not names or keys. Someone on the same network
+  can still tell that Fwoop is running.
+- Paired computers can read your clipboard and send you files without asking. Only pair your own.
+- Nobody has independently reviewed this code.
+
+## Layout
+- `core/`: Rust. Pairing, encryption, LAN, SSH and files. Also a command line tool; run `fwoop help`.
+- `mac/`: Swift. Menu bar, shortcuts, tiles, note window and clipboard. It runs the core and swaps JSON lines
+  with it, which is how a Windows app would work too.
+- `tests/run.py` checks the core. `tests/app.sh` checks the Mac app.

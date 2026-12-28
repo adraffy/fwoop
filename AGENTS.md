@@ -1,0 +1,66 @@
+# Fwoop: notes for coding agents
+
+Fwoop moves files, folders and text straight between one person's own computers, over the local network or
+SSH. The goal is the least possible friction: pair once, then copy here and paste there. See `README.md`
+for how people use it.
+
+## Layout
+- `core/`: Rust. One program, `fwoop`, that is both the command line tool and the app's background helper.
+  - `config.rs`: this computer's key, settings and paired computers, stored in `~/.fwoop`
+  - `secure.rs`: encrypted connections (Noise protocol, through the `snow` crate)
+  - `lan.rs`: finding and reaching computers on the local network
+  - `ssh.rs`: the same conversation through `ssh host fwoop stdio`
+  - `pair.rs`: pairing by one-time code or through SSH
+  - `wire.rs`: messages, sending and receiving. Works over any two-way stream.
+  - `serve.rs`: the long-running helper, and the far end of an SSH connection
+- `mac/`: Swift and AppKit menu bar app. `mac/Sources/App.swift` ties it together.
+- `tests/`: end-to-end tests.
+
+## Build and test
+```sh
+mac/build.sh                     # builds the core and mac/build/Fwoop.app
+(cd core && cargo test --release)
+tests/run.py                     # LAN, SSH, security and speed; needs a built core
+tests/run.py lan                 # one part: lan, ssh, many or speed
+tests/app.sh                     # the Mac app's code against the real core
+tests/app.sh some/folder         # also saves pictures of its windows
+(cd core && cargo check --target x86_64-pc-windows-gnu)   # keep Windows compiling
+```
+Run all of these after changing `core/`. Everything works with Apple's command line tools; Xcode isn't needed.
+
+## Design rules
+- **The core has no clipboard, hotkey or window code.** The native app owns those. `fwoop serve --app` and the
+  app swap JSON lines over stdin and stdout, so a Windows app can use the same core. Guard any
+  system-specific code in the core with `cfg`, and keep it small.
+- **One conversation, any connection.** LAN and SSH both use `wire.rs`. Don't fork the logic per transport.
+- **Copying sends nothing.** Content leaves a computer only when someone sends it or pastes it elsewhere.
+- **No accept dialogs between paired computers.** Pairing is the permission.
+
+## Security rules
+- A computer is its public key. IP addresses and names are only hints and must never grant access.
+- Unpaired callers get no answer, not even an error.
+- Never put names, keys or content in network searches.
+- Treat every received path as hostile: go through `safe_parts`, never follow links, never overwrite.
+- Received items stay in a hidden staging folder until the transfer is complete.
+- A damaged `identity.json` is an error. Never replace it silently, because that breaks every pairing.
+- Changing the handshake, `PROLOGUE`, `MAGIC`, `HELLO` or `Msg` can stop older copies from connecting. Say so.
+- Use `snow` and the existing crates. Don't write new cryptography.
+
+## Testing rules
+- Never use the real `~/.fwoop`, clipboard or SSH setup in tests. Set `FWOOP_HOME`, `FWOOP_PORT` and
+  `FWOOP_FIND_PORT`, use a private named pasteboard, and use the temporary SSH server in `tests/run.py`.
+- `FWOOP_SSH` replaces the `ssh` command, like `GIT_SSH_COMMAND`.
+- A new way to fail needs a test that shows nothing is left behind.
+
+## Gotchas
+- macOS asks before an app reads the clipboard unless it's set to Allow in System Settings.
+- In Swift, return to the main thread with `onMain`. `DispatchQueue.main` stalls while a dialog is open.
+- `Core.run` puts `--json` first, because everything after `--` is a file name.
+- `core/.cargo/config.toml` turns on hardware encryption for ARM. Without it, LAN transfers are several times slower.
+
+## Not done yet
+- Never run between two real computers. Hotkeys, drop tiles and pasting into Finder are untested by hand.
+- No Windows app. The core compiles for Windows but has never run there.
+- No waiting for sleeping computers, no picker for 3 or more, and no resuming interrupted transfers.
+- No direct Mac-to-Mac Wi-Fi, for networks that keep devices apart.
+- No independent security review.

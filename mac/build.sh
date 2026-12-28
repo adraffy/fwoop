@@ -1,0 +1,29 @@
+#!/bin/sh
+# Builds mac/build/Fwoop.app. Needs Rust and Apple's command line tools.
+set -e
+cd "$(dirname "$0")"
+(cd ../core && cargo build --release --quiet)
+A=build/Fwoop.app/Contents
+rm -rf build/Fwoop.app && mkdir -p $A/MacOS $A/Helpers
+cp ../core/target/release/fwoop $A/Helpers/fwoop
+swiftc -O -swift-version 5 -target "$(uname -m)-apple-macosx13.0" Sources/*.swift -o $A/MacOS/FwoopApp
+cat > $A/Info.plist <<'P'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Fwoop</string>
+<key>CFBundleIdentifier</key><string>local.fwoop.app</string>
+<key>CFBundleExecutable</key><string>FwoopApp</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>LSUIElement</key><true/>
+<key>NSLocalNetworkUsageDescription</key><string>Fwoop connects straight to your other computers on this network.</string>
+<key>NSAppleEventsUsageDescription</key><string>Fwoop asks Finder which folder you're looking at, so pasted files land there.</string>
+</dict></plist>
+P
+# Signed for this Mac only. Sharing it widely would need an Apple developer account.
+codesign --force --sign - $A/Helpers/fwoop
+codesign --force --sign - build/Fwoop.app
+echo "Built $(pwd)/build/Fwoop.app"

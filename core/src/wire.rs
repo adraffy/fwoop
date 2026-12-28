@@ -1,0 +1,369 @@
+//! The conversation between two computers. It runs over any two-way stream, so the
+//! same code serves the local network and SSH.
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub trait Conn: Read + Write + Send {}
+impl<T: Read + Write + Send> Conn for T {}
+
+const MAX_MSG: usize = 1 << 20;
+const MAX_TEXT: u64 = 16 << 20;
+const CHUNK: usize = 256 << 10;
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Msg {
+    Ping,
+    Pong { name: String },
+    /// "Here come some things for you."
+    Push,
+    /// "Send me what's on your clipboard."
+    Pull,
+    /// Over SSH only, where the login already proves who is asking.
+    Pair { name: String, key: String, secret: String },
+    Paired { name: String, key: String },
+    /// From this computer's own SSH helper to its running app.
+    Landed { from: String, paths: Vec<PathBuf> },
+    Dir { path: String },
+    File { path: String, size: u64, exec: bool, mtime: Option<u64> },
+    Text { size: u64 },
+    End { files: u64, bytes: u64 },
+    Done { names: Vec<String> },
+    Error { msg: String },
+}
+
+pub fn send<T: Serialize>(c: &mut (impl Write + ?Sized), m: &T) -> Result<()> {
+    let b = serde_json::to_vec(m)?;
+    if b.len() > MAX_MSG {
+        bail!("message too large");
+    }
+    c.write_all(&(b.len() as u32).to_be_bytes())?;
+    c.write_all(&b)?;
+    Ok(())
+}
+
+pub fn recv<T: DeserializeOwned>(c: &mut (impl Read + ?Sized)) -> Result<T> {
+    let mut len = [0u8; 4];
+    c.read_exact(&mut len).context("the connection closed")?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_MSG {
+        bail!("message too large");
+    }
+    let mut b = vec![0u8; len];
+    c.read_exact(&mut b).context("the connection closed")?;
+    Ok(serde_json::from_slice(&b)?)
+}
+
+#[derive(Debug, Clone)]
+pub enum Payload {
+    Files(Vec<PathBuf>),
+    /// Text that becomes a file on the other side.
+    Note { name: String, text: String },
+    /// Text for the other side's clipboard.
+    Text(String),
+}
+
+#[derive(Default, Debug)]
+pub struct Sent {
+    pub files: u64,
+    pub bytes: u64,
+    /// Links and special files, which aren't sent. Reported so nothing goes missing silently.
+    pub skipped: Vec<PathBuf>,
+}
+
+fn is_junk(name: &str) -> bool {
+    matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini") || name.starts_with("._")
+}
+
+pub fn send_payload(c: &mut (impl Conn + ?Sized), p: &Payload, progress: &mut dyn FnMut(u64)) -> Result<Sent> {
+    let mut sent = Sent::default();
+    match p {
+        Payload::Files(paths) => {
+            for path in paths {
+                let full = fs::canonicalize(path).with_context(|| format!("can't open {}", path.display()))?;
+                let name = full
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(|| anyhow!("can't send {}", path.display()))?
+                    .to_string();
+                send_tree(c, &full, &name, &mut sent, progress)?;
+            }
+        }
+        Payload::Note { name, text } => {
+            send(c, &Msg::File { path: name.clone(), size: text.len() as u64, exec: false, mtime: None })?;
+            c.write_all(text.as_bytes())?;
+            sent.files = 1;
+            sent.bytes = text.len() as u64;
+        }
+        Payload::Text(text) => {
+            if text.len() as u64 > MAX_TEXT {
+                bail!("that's too much text for a clipboard; send it as a file");
+            }
+            send(c, &Msg::Text { size: text.len() as u64 })?;
+            c.write_all(text.as_bytes())?;
+        }
+    }
+    send(c, &Msg::End { files: sent.files, bytes: sent.bytes })?;
+    c.flush()?;
+    Ok(sent)
+}
+
+fn send_tree(
+    c: &mut (impl Conn + ?Sized),
+    full: &Path,
+    rel: &str,
+    sent: &mut Sent,
+    progress: &mut dyn FnMut(u64),
+) -> Result<()> {
+    let meta = fs::symlink_metadata(full)?;
+    if meta.is_dir() {
+        send(c, &Msg::Dir { path: rel.to_string() })?;
+        let mut entries = fs::read_dir(full)
+            .with_context(|| format!("can't read {}", full.display()))?
+            .collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            match e.file_name().to_str() {
+                Some(n) if is_junk(n) => {}
+                Some(n) => send_tree(c, &e.path(), &format!("{rel}/{n}"), sent, progress)?,
+                None => sent.skipped.push(e.path()),
+            }
+        }
+    } else if meta.is_file() {
+        let mut f = File::open(full).with_context(|| format!("can't open {}", full.display()))?;
+        let meta = f.metadata()?;
+        let size = meta.len();
+        #[cfg(unix)]
+        let exec = {
+            use std::os::unix::fs::PermissionsExt;
+            meta.permissions().mode() & 0o100 != 0
+        };
+        #[cfg(not(unix))]
+        let exec = false;
+        let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs());
+        send(c, &Msg::File { path: rel.to_string(), size, exec, mtime })?;
+        let mut left = size;
+        let mut buf = vec![0u8; CHUNK.min(size.max(1) as usize)];
+        while left > 0 {
+            let want = buf.len().min(left as usize);
+            let n = f.read(&mut buf[..want])?;
+            if n == 0 {
+                bail!("{} got shorter while it was being sent; try again", full.display());
+            }
+            c.write_all(&buf[..n])?;
+            left -= n as u64;
+            sent.bytes += n as u64;
+            progress(sent.bytes);
+        }
+        sent.files += 1;
+    } else {
+        sent.skipped.push(full.to_path_buf());
+    }
+    Ok(())
+}
+
+#[derive(Default, Debug)]
+pub struct Received {
+    pub paths: Vec<PathBuf>,
+    pub text: Option<String>,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// Turns a path from the other computer into safe names for this one.
+/// Returns None if it tries to point anywhere outside the folder being received.
+pub fn safe_parts(path: &str, windows: bool) -> Option<Vec<String>> {
+    let parts = path
+        .split('/')
+        .map(|p| {
+            if p.is_empty() || p == "." || p == ".." || p.contains('\0') {
+                return None;
+            }
+            if !windows {
+                return Some(p.to_string());
+            }
+            let mut s: String = p
+                .chars()
+                .map(|ch| if ch < ' ' || "<>:\"|?*\\".contains(ch) { '_' } else { ch })
+                .collect();
+            while s.ends_with('.') || s.ends_with(' ') {
+                s.pop();
+                s.push('_');
+            }
+            let stem = s.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+            let numbered = |p: &str| {
+                stem.strip_prefix(p).is_some_and(|r| r.len() == 1 && ('1'..='9').contains(&r.chars().next().unwrap()))
+            };
+            if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT") {
+                s.insert(0, '_');
+            }
+            Some(s)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (parts.len() < 200).then_some(parts)
+}
+
+/// "report.pdf", then "report 2.pdf", and so on. Never replaces a file that's already there.
+fn free_path(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if fs::symlink_metadata(&first).is_err() {
+        return first;
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => name.split_at(i),
+        _ => (name, ""),
+    };
+    (2..).map(|n| dir.join(format!("{stem} {n}{ext}"))).find(|p| fs::symlink_metadata(p).is_err()).unwrap()
+}
+
+/// Holds things while they arrive, and is deleted if the transfer doesn't finish.
+struct Staging(PathBuf);
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn receive_payload(
+    c: &mut (impl Conn + ?Sized),
+    dest: &Path,
+    progress: &mut dyn FnMut(u64),
+) -> Result<Received> {
+    let mut got = Received::default();
+    let mut staging: Option<Staging> = None;
+    let mut top: Vec<String> = vec![];
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        match recv::<Msg>(c)? {
+            Msg::Dir { path } => {
+                let target = place(&mut staging, &mut top, dest, &path)?;
+                fs::create_dir_all(target)?;
+            }
+            Msg::File { path, size, exec, mtime } => {
+                let target = place(&mut staging, &mut top, dest, &path)?;
+                let parent = target.parent().unwrap();
+                fs::create_dir_all(parent)?;
+                // Two names can clash here even if they didn't there, e.g. "a.txt" and "A.txt".
+                let target = free_path(parent, target.file_name().unwrap().to_str().unwrap());
+                let mut o = fs::OpenOptions::new();
+                o.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    o.mode(if exec { 0o755 } else { 0o644 });
+                }
+                #[cfg(not(unix))]
+                let _ = exec;
+                let mut f = o.open(&target)?;
+                let mut left = size;
+                while left > 0 {
+                    let want = buf.len().min(left as usize);
+                    c.read_exact(&mut buf[..want]).context("the connection dropped partway")?;
+                    f.write_all(&buf[..want])?;
+                    left -= want as u64;
+                    got.bytes += want as u64;
+                    progress(got.bytes);
+                }
+                if let Some(s) = mtime {
+                    if let Some(t) = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(s)) {
+                        let _ = f.set_modified(t);
+                    }
+                }
+                got.files += 1;
+            }
+            Msg::Text { size } => {
+                if size > MAX_TEXT {
+                    bail!("that's too much text for a clipboard");
+                }
+                let mut b = vec![0u8; size as usize];
+                c.read_exact(&mut b).context("the connection dropped partway")?;
+                got.text = Some(String::from_utf8(b)?);
+            }
+            Msg::End { files, bytes } => {
+                if files != got.files || bytes != got.bytes {
+                    bail!("some of it didn't arrive");
+                }
+                break;
+            }
+            Msg::Error { msg } => bail!("{msg}"),
+            other => bail!("unexpected message: {other:?}"),
+        }
+    }
+    if let Some(s) = &staging {
+        for name in &top {
+            let from = s.0.join(name);
+            if fs::symlink_metadata(&from).is_ok() {
+                let to = free_path(dest, name);
+                fs::rename(&from, &to)?;
+                got.paths.push(to);
+            }
+        }
+    }
+    Ok(got)
+}
+
+fn place(staging: &mut Option<Staging>, top: &mut Vec<String>, dest: &Path, path: &str) -> Result<PathBuf> {
+    let parts = safe_parts(path, cfg!(windows)).ok_or_else(|| anyhow!("refused an unsafe name: {path:?}"))?;
+    if staging.is_none() {
+        let mut r = [0u8; 6];
+        getrandom::fill(&mut r).map_err(|e| anyhow!("{e}"))?;
+        let dir = dest.join(format!(".fwoop-{}", hex::encode(r)));
+        fs::create_dir_all(&dir).with_context(|| format!("can't write to {}", dest.display()))?;
+        *staging = Some(Staging(dir));
+    }
+    if !top.contains(&parts[0]) {
+        top.push(parts[0].clone());
+    }
+    Ok(parts.iter().fold(staging.as_ref().unwrap().0.clone(), |p, n| p.join(n)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_cannot_escape() {
+        for bad in ["../x", "/etc/passwd", "a/../../b", "a//b", ".", "", "a/\0"] {
+            assert!(safe_parts(bad, false).is_none(), "{bad:?}");
+        }
+        assert_eq!(safe_parts("a/b.txt", false).unwrap(), ["a", "b.txt"]);
+    }
+
+    #[test]
+    fn windows_names_are_fixed() {
+        let one = |s| safe_parts(s, true).unwrap().join("/");
+        assert_eq!(one("12:30 notes?.txt"), "12_30 notes_.txt");
+        assert_eq!(one("con.txt"), "_con.txt");
+        assert_eq!(one("COM1"), "_COM1");
+        assert_eq!(one("comet"), "comet");
+        assert_eq!(one("ends."), "ends_");
+        // On Windows a backslash or drive letter would otherwise change folders.
+        assert_eq!(one("..\\..\\evil"), ".._.._evil");
+        assert_eq!(one("C:\\x"), "C__x");
+    }
+
+    fn roundtrip(msgs: impl FnOnce(&mut Vec<u8>), dest: &Path) -> Result<Received> {
+        let mut b = vec![];
+        msgs(&mut b);
+        receive_payload(&mut std::io::Cursor::new(b), dest, &mut |_| {})
+    }
+
+    #[test]
+    fn unfinished_or_unsafe_transfers_leave_nothing() {
+        let dest = std::env::temp_dir().join(format!("fwoop-test-{}", std::process::id()));
+        fs::create_dir_all(&dest).unwrap();
+        let file = |p: &str, size| Msg::File { path: p.into(), size, exec: false, mtime: None };
+        let cut = roundtrip(|b| { send(b, &file("a.txt", 10)).unwrap(); b.extend(b"abc") }, &dest);
+        assert!(cut.is_err());
+        let evil = roundtrip(|b| { send(b, &file("../evil", 0)).unwrap() }, &dest);
+        assert!(evil.is_err());
+        let no_end = roundtrip(|b| { send(b, &file("a.txt", 3)).unwrap(); b.extend(b"abc") }, &dest);
+        assert!(no_end.is_err());
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+        fs::remove_dir_all(&dest).unwrap();
+    }
+}
