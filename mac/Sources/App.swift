@@ -58,7 +58,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             self?.welcome(name)
             self?.listChanged(added: true)
         }
-        pairing.onFailed = { [weak self] why in self?.toast.show("Didn't pair", why, problem: true) }
+        pairing.onFailed = { [weak self] why in self?.toast.show("Pairing Failed", why, problem: true) }
 
         tiles.names = { [weak self] in self?.peers ?? [] }
         tiles.onDrop = { [weak self] name, urls in self?.send(urls.map(\.path), to: name) }
@@ -99,7 +99,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             // Something small never showed up here, so there's nothing to take away.
             guard let id = e["id"] as? Int, let move = moves.arriving(id) else { return }
             moves.end(move)
-            if let why = e["problem"] as? String { toast.show("Didn't arrive", "From \(from): \(why)", problem: true) }
+            if let why = e["problem"] as? String { toast.show("Receive Failed", "From \(from): \(why)", problem: true) }
         case "peers":
             // Paired or forgotten outside this app: with the fwoop command. Or there may be a new way to reach one.
             let added = e["added"] as? String
@@ -248,7 +248,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
                 Clipboard.write(files: files)
                 self.pasteHere(from: name, start, files: files)
             case .failure(let e):
-                self.toast.show("Couldn't paste", e.localizedDescription, problem: true)
+                self.toast.show("Paste Failed", e.localizedDescription, problem: true)
             }
         }
     }
