@@ -59,7 +59,7 @@ final class Computers {
         case .checking: return "Checking…"
         case .reachable: return "Reachable"
         case .blocked: return "Blocked: allow Fwoop in Local Network settings"
-        case .away: return c.ssh ? "Not on this network, will try SSH" : "Not found on this network"
+        case .away: return c.ssh ? "Not found, will try SSH" : "Not found"
         }
     }
 

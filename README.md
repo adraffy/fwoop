@@ -1,4 +1,4 @@
-# Fwoop
+# <img src="mac/Icon/AppIcon.svg" width="44" alt=""> Fwoop
 
 Sends files, folders and text straight between your own computers, over the local network or SSH.
 
@@ -6,15 +6,15 @@ Sends files, folders and text straight between your own computers, over the loca
 1. Run `mac/build.sh`, or use `mac/build/Fwoop.zip` (Apple silicon only).
 2. Move `Fwoop.app` to `/Applications` on each Mac. It isn't from a registered developer, so the second
    Mac blocks it at first: open it once, then choose Open Anyway in System Settings > Privacy & Security.
-3. Click the F in the menu bar and choose **Pair a Computer** on both. Type or paste the code from one
+3. Click the F in the menu bar and choose **Pair** on both. Type or paste the code from one
    into the other. The window says what it's waiting for and closes itself once they're paired.
-4. On both, choose **Let Other Computers Paste From Here** and allow Fwoop.
+4. On both, choose **Allow Pasting From Here** and allow Fwoop.
 
 ## Use
 | Do this | Result |
 |---|---|
 | Copy on one Mac, press Control-Option-V on the other | Files land in the Finder folder you're looking at. Otherwise they go on your clipboard. |
-| Drag files, drop them on the tile at the screen edge | They arrive in Downloads. Change that with **Save Received Files To**. |
+| Drag files, drop them on the tile at the screen edge | They arrive in Downloads. Change that with **Save To**. |
 | Press Control-Option-N | Type or paste a note or picture. It arrives as a file. |
 
 The menu lists your paired computers and shows whether each one can be reached on this network.
@@ -32,7 +32,7 @@ If macOS won't let Fwoop use Downloads, files go to a `Fwoop` folder in your hom
 normal for files sent over SSH, because macOS usually keeps SSH logins out of Downloads.
 
 ## SSH
-Choose **Pair a Computer > Pair through SSH instead** and enter `user@host`. Fwoop must be installed there, and you must
+Choose **Pair > Pair through SSH instead** and enter `user@host`. Fwoop must be installed there, and you must
 be able to log in with a key. Fwoop tries the local network first, then SSH.
 
 ## Security

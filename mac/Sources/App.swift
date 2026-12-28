@@ -216,33 +216,32 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if let problem { add(problem, nil); menu.addItem(.separator()) }
         if let favourite {
-            add("Paste from \(favourite)", #selector(pasteFromOther), key: "v", mods: [.control, .option])
-            add("Write or Paste a Note…", #selector(openPane), key: "n", mods: [.control, .option])
+            add(peers.count > 1 ? "Paste from \(favourite)" : "Paste", #selector(pasteFromOther), key: "v", mods: [.control, .option])
+            add("Write…", #selector(openPane), key: "n", mods: [.control, .option])
             menu.addItem(.separator())
-            add("Paired Computers", nil)
             for c in computers.all {
                 let p = c.name, i = NSMenuItem(title: p, action: nil, keyEquivalent: ""), sub = NSMenu()
                 i.attributedTitle = computers.title(c)
                 rows[p] = i
                 i.state = p == favourite && peers.count > 1 ? .on : .off
-                add("Send Files…", #selector(chooseFiles(_:)), value: p, to: sub)
+                add("Send…", #selector(chooseFiles(_:)), value: p, to: sub)
                 if peers.count > 1 { add("Use for Shortcuts", #selector(setFavourite(_:)), value: p, to: sub) }
                 add("Forget…", #selector(forget(_:)), value: p, to: sub)
                 i.submenu = sub
                 menu.addItem(i)
             }
         } else {
-            add("No Computers Paired Yet", nil)
+            add("Not Paired Yet", nil)
         }
-        add("Pair a Computer…", #selector(pairComputer))
+        add("Pair…", #selector(pairComputer))
         menu.addItem(.separator())
-        if !Clipboard.allowed { add("Let Other Computers Paste From Here…", #selector(allowClipboard)) }
-        add("Open Received Files", #selector(openInbox))
-        add("Save Received Files To…", #selector(chooseInbox))
+        if !Clipboard.allowed { add("Allow Pasting From Here…", #selector(allowClipboard)) }
+        add("Open Files", #selector(openInbox))
+        add("Save To…", #selector(chooseInbox))
         add("Open at Login", #selector(toggleLogin))
         menu.items.last?.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit Fwoop", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 
     @objc private func chooseFiles(_ i: NSMenuItem) {

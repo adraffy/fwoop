@@ -221,7 +221,7 @@ final class PairWindow: NSObject, NSWindowDelegate {
         code.isSelectable = true
         codeButton.target = self
         codeButton.action = #selector(codeButtonPressed)
-        let help = text(NSTextField(wrappingLabelWithString: "On the other computer, open Fwoop, choose Pair a Computer, and enter this code. Keep both on the same network."), size: 11)
+        let help = text(NSTextField(wrappingLabelWithString: "On the other computer, open Fwoop, choose Pair, and enter this code. Keep both on the same network."), size: 11)
         help.textColor = .secondaryLabelColor
 
         field.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
