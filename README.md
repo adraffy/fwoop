@@ -20,7 +20,7 @@ Sends files, folders and text straight between your own computers, over the loca
 | Drag files, drop them on the tile at the screen edge | They arrive in Downloads. Change that with **Save To**, and move the tile with **Drop Tiles**. |
 | Press Control-Option-N | Type or paste a note or picture. It arrives as a file. |
 
-To paste in one step, choose **Paste in One Step** and switch on Fwoop under Accessibility in System Settings.
+To paste in one step, choose **Enable One-Step Paste** and switch on Fwoop under Accessibility in System Settings.
 Without it, Fwoop puts things on your clipboard and you press Command-V. You also do that if you switch apps
 while it's fetching, or if it takes more than 5 seconds. Each new build needs this switched on again.
 

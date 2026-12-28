@@ -263,7 +263,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         }
         add("Pair…", #selector(pairComputer))
         menu.addItem(.separator())
-        if !peers.isEmpty, !AutoPaste.allowed { add("Paste in One Step…", #selector(allowAutoPaste)) }
+        if !peers.isEmpty, !AutoPaste.allowed { add("Enable One-Step Paste…", #selector(allowAutoPaste)) }
         if !Clipboard.allowed { add("Allow Pasting From Here…", #selector(allowClipboard)) }
         add("Open Files", #selector(openInbox))
         add("Save To…", #selector(chooseInbox))
@@ -347,7 +347,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     }
 
     @objc private func allowAutoPaste() {
-        let a = alert("Paste in one step", "Fwoop can press ⌘V for you as soon as something arrives. macOS calls this Accessibility access. It lets an app control your Mac, and Fwoop only uses it to press ⌘V. Without it, press ⌘V yourself.\n\nNext, macOS asks. Choose Open System Settings and switch on Fwoop.", "Continue")
+        let a = alert("Enable one-step paste", "Fwoop can press ⌘V for you as soon as something arrives. macOS calls this Accessibility access. It lets an app control your Mac, and Fwoop only uses it to press ⌘V. Without it, press ⌘V yourself.\n\nNext, macOS asks. Choose Open System Settings and switch on Fwoop.", "Continue")
         guard a.runModal() == .alertFirstButtonReturn else { return }
         AutoPaste.ask { [weak self] in
             self?.toast.show("One-step paste is on", "Press Control-Option-V to paste from your other computer.")
