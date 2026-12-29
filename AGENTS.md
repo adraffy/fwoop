@@ -14,11 +14,14 @@ for how people use it.
   - `receive.rs`: receiving, and offering what's already here so it isn't sent again
   - `staging.rs`: the hidden folder things arrive in, which outlives a dropped connection
   - `land.rs`: putting what arrived in its folder: exact copies, numbered names, replacing and the Trash
+  - `send.rs`: getting something to another computer, across dropped connections
+  - `later.rs`: what's waiting for a computer that's away, in `~/.fwoop/waiting.json`
   - `serve.rs`: the long-running helper
 - `mac/`: Swift and AppKit menu bar app. `mac/Sources/App.swift` ties it together.
   - `PairWindow.swift`: showing and entering codes, with an address if it needs one
   - `Computers.swift`: the paired list, and whether each one answers
   - `Moves.swift`: progress, beside the menu bar icon and at the top of the menu
+  - `Waiting.swift`: the menu's lines for what's waiting to be sent
   - `Tiles.swift`: the drop zone, with a tile for each computer
   - `Sounds.swift`: plays the fwoop. `mac/Sounds/make.py` makes the two sound files; run it after changing it.
   - `Updates.swift`: asks GitHub for the newest version when someone chooses Check for Updates
@@ -35,7 +38,7 @@ for how people use it.
 mac/build.sh                     # builds the core and mac/build/Fwoop.app
 (cd core && cargo test --release)
 tests/run.py                     # finding, addresses, transfers, security and speed; needs a built core
-tests/run.py lan                 # one part: pair, lan, address, many or speed
+tests/run.py lan                 # one part: pair, lan, address, many, later or speed
 tests/app.sh                     # the Mac app's code against the real core
 tests/app.sh some/folder         # also saves pictures of its windows
 (cd core && cargo check --target x86_64-pc-windows-gnu)   # keep Windows compiling
@@ -68,6 +71,11 @@ Run all of these after changing `core/`, and check that GitHub's Mac and Windows
 - **Retry only what can carry on.** A `Lost` error means the connection failed, so `fwoop send` and `fwoop paste` try again
   if there's a list. A `Refused` error is the other side's answer and is final. Never answer a `Lost` with an `Error`
   message, or the other side won't try again. Never send any message in the middle of a file's data.
+- **What can't go yet, waits.** Files and notes for a computer that can't be reached are listed by the core, and the helper
+  sends them when it can, for up to a week. `Away` marks the errors that waiting may fix. Never use it for one where sending
+  again could add something twice. Text for the other clipboard never waits, because by then it could replace something
+  else. A computer that wakes says hello to the others, so nobody has to keep asking. Written notes always come back if they
+  can't go or are cancelled.
 - **Copying sends nothing.** Content leaves a computer only when someone sends it or pastes it elsewhere.
 - **No accept dialogs between paired computers.** Pairing is the permission.
 - **Pairing always says what's happening.** The window stays open while it waits, shows success, failure or a
@@ -119,7 +127,8 @@ Run all of these after changing `core/`, and check that GitHub's Mac and Windows
 - Give `App` its own `Updates` when a test chooses Check for Updates. Tests never contact GitHub or open a browser.
 - `FWOOP_TRASH` is a folder to use in place of the Trash. Always set it when a test replaces files.
 - `FWOOP_CODE_SECONDS` makes pairing codes run out sooner, never later. `FWOOP_RETRY_SECONDS` does the same for
-  reconnecting, and `FWOOP_KEEP_SECONDS` for keeping interrupted transfers.
+  reconnecting, `FWOOP_KEEP_SECONDS` for keeping interrupted transfers and what's waiting, and `FWOOP_LATER_SECONDS` for how
+  often waiting things are tried.
 - A new way to fail needs a test that shows nothing is left behind.
 
 ## Gotchas
@@ -149,6 +158,6 @@ Run all of these after changing `core/`, and check that GitHub's Mac and Windows
 - Connecting by address has only been tested between copies on one Mac, not over Tailscale or a forwarded port.
 - No Windows app. The core passes its tests on Windows at GitHub, but nobody has used it on a real PC, where the
   firewall asks before letting it receive. It also expects Downloads to be in its usual place.
-- No waiting for sleeping computers, and no picker for 3 or more.
+- Nothing wakes a sleeping computer: things only wait for it. There's no picker for 3 or more.
 - No direct Mac-to-Mac Wi-Fi, for networks that keep devices apart.
 - No independent security review.

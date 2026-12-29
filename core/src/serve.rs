@@ -38,6 +38,7 @@ pub struct App {
     /// Where to pass on someone with a pairing code, while one is showing.
     code: Mutex<Option<u16>>,
     next: AtomicU64,
+    pub later: crate::later::Queue,
 }
 
 pub fn emit(v: Value) {
@@ -46,7 +47,7 @@ pub fn emit(v: Value) {
     let _ = out.flush();
 }
 
-const OFTEN: Duration = Duration::from_millis(200);
+pub const OFTEN: Duration = Duration::from_millis(200);
 /// How long an interrupted paste can carry on with what it was given.
 const REMEMBER: Duration = Duration::from_secs(300);
 
@@ -54,19 +55,6 @@ const REMEMBER: Duration = Duration::from_secs(300);
 pub fn patience() -> Duration {
     let sooner = std::env::var("FWOOP_RETRY_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(120);
     Duration::from_secs(sooner.min(120))
-}
-
-/// Reports progress to the app a few times a second. Quick transfers finish before the first report.
-pub fn ticker(on: bool) -> impl FnMut(Progress) {
-    let mut last = Instant::now();
-    move |p| {
-        if on && p.checking {
-            emit(json!({"event": "checking"}));
-        } else if on && last.elapsed() > OFTEN {
-            emit(json!({"event": "progress", "bytes": p.bytes, "total": p.total, "name": p.name}));
-            last = Instant::now();
-        }
-    }
 }
 
 /// Something on its way here, as the app sees it. It stays one thing, however many connections it takes.
@@ -119,11 +107,18 @@ impl Arrival<'_> {
 }
 
 impl App {
-    fn say(&self, v: Value) {
+    pub fn say(&self, v: Value) {
         if self.attached {
             emit(v);
         } else {
             eprintln!("{v}");
+        }
+    }
+
+    /// Tells the app what's waiting for computers that are away.
+    pub fn show_later(&self, home: &Home) {
+        if let Ok(v) = crate::later::list(home) {
+            self.say(v);
         }
     }
 
@@ -170,7 +165,7 @@ pub fn run(home: Home, attached: bool) -> Result<()> {
     let listener = lan::listen(port)?;
     let port = listener.local_addr()?.port();
     std::fs::write(home.dir.join("port"), port.to_string())?;
-    let app = Arc::new(App { attached, waiting: Default::default(), arriving: Default::default(), pasting: Default::default(), code: Default::default(), next: AtomicU64::new(1) });
+    let app = Arc::new(App { attached, waiting: Default::default(), arriving: Default::default(), pasting: Default::default(), code: Default::default(), next: AtomicU64::new(1), later: Default::default() });
 
     // Versions up to 0.1.2 left a link here for SSH logins.
     let link = home.dir.join("fwoop");
@@ -203,6 +198,9 @@ pub fn run(home: Home, attached: bool) -> Result<()> {
         });
     }
     app.say(json!({"event": "ready", "name": home.name()?, "port": port}));
+    app.show_later(&home);
+    let (h, a) = (home.clone(), app.clone());
+    std::thread::spawn(move || crate::later::run(&h, &a));
 
     let open = Arc::new(AtomicUsize::new(0));
     for tcp in listener.incoming().flatten() {
@@ -273,11 +271,18 @@ fn serve_one(tcp: TcpStream, home: &Home, app: &Arc<App>, id: &crate::config::Id
             app.say(json!({"event": "peers", "added": null})); // Now there may be a way back.
         }
     }
-    if let Msg::PeersChanged { added } = &first {
-        if me {
-            app.say(json!({"event": "peers", "added": added}));
+    if me {
+        match &first {
+            Msg::PeersChanged { added } => app.say(json!({"event": "peers", "added": added})),
+            Msg::Later => {}
+            _ => return answer(&mut c, first, home, (&from, &key), &id.public, app),
         }
+        app.show_later(home); // Forgetting a computer also forgets what was waiting for it.
+        app.later.nudge();
         return Ok(());
+    }
+    if home.later().iter().any(|l| l.to == key) {
+        app.later.nudge(); // It's awake.
     }
     answer(&mut c, first, home, (&from, &key), &id.public, app)
 }

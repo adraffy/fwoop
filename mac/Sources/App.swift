@@ -6,7 +6,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     private let core: Core, settings: UserDefaults, tool: CommandLineTool, toast: Toast, sounds: Sounds, updates: Updates
     private lazy var computers = Computers(core: core)
     private lazy var pairing = PairWindow(core: core)
-    private let tiles = Tiles(), pane = PastePane(), moves = Moves()
+    private let tiles = Tiles(), moves = Moves()
+    let pane = PastePane()
+    private lazy var waiting = Waiting(moves: moves)
     private var item: NSStatusItem!
     var icon: MenuIcon!
     private var rows: [String: NSMenuItem] = [:]
@@ -36,6 +38,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         super.init()
         moves.onChange = { [weak self] in self?.movesChanged() }
         computers.onChange = { [weak self] in self?.computersChanged(list: $0) }
+        waiting.onChange = { [weak self] in if let self, let menu = self.openMenu { self.menuNeedsUpdate(menu) } }
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -54,6 +57,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             self?.computers.check() // Finds out early if macOS is blocking the network.
         }
         readReplacing()
+        // Lets the others know this Mac is back, in case something is waiting for it. Wi-Fi can take a while to connect.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            for s in [2.0, 10] { Timer.scheduledTimer(withTimeInterval: s, repeats: false) { _ in self?.computers.check(changed: true) } }
+        }
         pairing.onPaired = { [weak self] name in
             self?.welcome(name)
             self?.listChanged(added: true)
@@ -68,7 +75,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             let failed = { [weak self] in self?.pane.giveBack(what, for: name); return }
             switch what {
             case .files(let f): self?.send(f, to: name, failed: failed)
-            case .note(let s): self?.transfer(["send", "--text", "--to", name], input: s, to: name, failed: failed)
+            case .note(let s): self?.transfer(["send", "--wait", "--text", "--to", name], input: s, to: name, failed: failed)
             case .clipboard(let s): self?.transfer(["send", "--clipboard", "--to", name], input: s, to: name, failed: failed)
             }
         }
@@ -89,6 +96,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         case "ready":
             problem = nil
             moves.endArriving()
+            waiting.stopped()
         case "receiving":
             guard let id = e["id"] as? Int else { return }
             moves.update(moves.arriving(id) ?? moves.start("Receiving from \(from)", id: id), e)
@@ -105,6 +113,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             let added = e["added"] as? String
             if let added, pairing.window?.isVisible != true { welcome(added) } // The window has already said so.
             listChanged(added: added != nil)
+        case "later", "later_started", "later_progress", "later_paused": waiting.take(e)
+        case "later_ended":
+            waiting.take(e)
+            let to = e["to"] as? String ?? "Another computer"
+            if let j = e["sent"] as? JSON { return sent(j, to: to) }
+            toast.show("Send Failed", e["problem"] as? String ?? "", problem: true, seconds: 10)
+            if let s = e["text"] as? String { pane.giveBack(.note(s), for: to) }
         case "problem": problem = e["message"] as? String
         case "clipboard_wanted":
             guard let id = e["id"] else { return }
@@ -204,7 +219,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     }
 
     private func send(_ files: [String], to name: String, failed: @escaping () -> Void = {}) {
-        transfer(["send", "--to", name, "--"] + files, to: name, failed: failed)
+        transfer(["send", "--wait", "--to", name, "--"] + files, to: name, failed: failed)
     }
 
     func transfer(_ args: [String], input: String? = nil, to name: String, failed: @escaping () -> Void = {}) {
@@ -212,13 +227,32 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         core.run(args, input: input, event: { [weak self] in self?.moves.update(move, $0) }) { [weak self] r in
             self?.moves.end(move)
             switch r {
-            case .success(let j):
-                let say = App.sent(j, to: name)
-                self?.sounds.play(.send)
-                self?.toast.show(say.title, say.detail, seconds: 3)
+            case .success(let j): j["event"] as? String == "later_added" ? self?.willWait(j, for: name) : self?.sent(j, to: name)
             case .failure(let e):
                 self?.toast.show("Send Failed", e.localizedDescription, problem: true)
                 failed()
+            }
+        }
+    }
+    private func sent(_ j: JSON, to name: String) {
+        let say = App.sent(j, to: name)
+        sounds.play(.send)
+        toast.show(say.title, say.detail, seconds: 3)
+    }
+    private func willWait(_ j: JSON, for name: String) {
+        let what = j["what"] as? String ?? "It"
+        if (j["why"] as? String)?.contains("Local Network") == true {
+            toast.show("Waiting for \(name)", "macOS is blocking the local network. \(what) goes once that's allowed.", problem: true, seconds: 10)
+        } else {
+            toast.show("Waiting for \(name)", "\(what) goes when it's back. The menu can cancel it.")
+        }
+    }
+    @objc private func cancelWaiting(_ i: NSMenuItem) {
+        guard let id = i.representedObject as? String else { return }
+        core.run(["waiting", "cancel", id]) { [weak self] r in
+            guard case .success(let j) = r else { return } // It has just gone.
+            for g in j["items"] as? [JSON] ?? [] {
+                if let s = g["text"] as? String { self?.pane.giveBack(.note(s), for: g["to"] as? String ?? "", why: "Cancelled. Return sends it.") }
             }
         }
     }
@@ -336,6 +370,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             add("Send Files…", #selector(chooseFiles(_:)), value: name, to: m)
         }
         moves.add(to: menu)
+        waiting.add(to: menu, target: self, cancel: #selector(cancelWaiting(_:)))
         if let problem { add(problem, nil); menu.addItem(.separator()) }
         if menuBlocked { addPermission("Allow Local Network…", #selector(allowNetwork)); menu.addItem(.separator()) }
         if let active {

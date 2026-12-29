@@ -94,6 +94,8 @@ pub enum Msg {
     /// To this computer's own running app: a code is showing, so pass on anyone who arrives with one. It counts
     /// for as long as the connection stays open.
     Showing { port: u16 },
+    /// To this computer's own running app: what's waiting to be sent has changed, or may be able to go now.
+    Later,
     /// To this computer's own running app: the list of paired computers has changed, so read it again.
     PeersChanged {
         #[serde(default)]

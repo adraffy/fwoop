@@ -27,10 +27,14 @@ same name gets a number, like `report 2.pdf`. If you'd rather have the new one t
 **Replace Existing Files**, and the old one goes to the Trash. Each computer has its own setting, for the files it
 receives and the ones you paste into its Finder folders. If the Trash isn't available, both are kept.
 
+If the other computer is asleep or out of reach, files and notes wait, and go once it's back. The top of the menu lists
+them, and can cancel them. They wait for up to a week, even if you restart, and files are sent as they are by then. Text
+for the other clipboard doesn't wait, because by then you might be using that clipboard for something else.
+
 Only what's missing is sent. If the other computer already has most of a folder, Fwoop compares the two and sends
-the files that changed. If the connection drops, it keeps trying for 2 minutes and carries on from where it was.
-After that, send it again to carry on. The part that arrived waits in a hidden folder for a week. Transfers under
-10 MB start over instead. Both computers need this version; with an older one, everything is sent each time.
+the files that changed. If the connection drops, it carries on from where it was. A paste
+gives up after 2 minutes, but pasting again carries on. The part that arrived is kept in a hidden folder for a week.
+Transfers under 10 MB start over instead. Both computers need this version; with an older one, everything is sent each time.
 
 To paste in one step, choose **Enable One-Step Paste** and switch on Fwoop under Accessibility in System Settings.
 Without it, Fwoop puts things on your clipboard and you press Command-V. You also do that if you switch apps
@@ -64,6 +68,8 @@ Choose **Install Command Line Tool** to use `fwoop` in Terminal, with the same p
 
 ```sh
 fwoop send report.pdf Photos      # files and folders
+fwoop send --wait report.pdf      # if the other computer is asleep, send it when it's back
+fwoop waiting                     # what's still waiting, and how to cancel it
 fwoop paste                       # what's on the other computer's clipboard, into this folder
 echo "hello" | fwoop send --text  # typed or piped text, as a file
 fwoop peers --check               # who's reachable, and where
@@ -95,6 +101,8 @@ If you had to choose a different port, add it to the address, like `home.example
 - The pairing code works once, for 3 minutes, and stops after 5 wrong tries.
 - Searching the network sends random-looking data, not names or keys. Someone on the same network
   can still tell that Fwoop is running.
+- Notes waiting to be sent are kept in your home folder, where other accounts on the computer can't read them. They aren't
+  encrypted there.
 - An address you add is looked up like any other name, so the network you're on can see it. Fwoop still checks the
   other computer's key, so a wrong or hijacked address can't get in or read anything.
 - Fwoop contacts the internet only when you choose **Check for Updates**, which asks GitHub for the newest version. It

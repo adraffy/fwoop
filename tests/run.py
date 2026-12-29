@@ -3,14 +3,14 @@
 Everything lives in a temporary folder, so your own Fwoop, its settings and your files aren't touched.
 
 Runs every part at once, then the speed check alone so its numbers are fair.
-Usage: run.py [pair|lan|address|many|speed]"""
+Usage: run.py [pair|lan|address|many|later|speed]"""
 import hashlib, json, os, pathlib, queue, re, shutil, socket, subprocess, sys, tempfile, threading, time
 
 WINDOWS = os.name == "nt"
 if WINDOWS and not sys.flags.utf8_mode: # Everything Fwoop reads and prints is UTF-8.
     sys.exit(subprocess.run([sys.executable, "-X", "utf8", __file__, *sys.argv[1:]]).returncode)
 BIN = str(pathlib.Path(__file__).resolve().parent.parent / "core/target/release" / ("fwoop.exe" if WINDOWS else "fwoop"))
-PARTS = ["pair", "lan", "address", "many"]
+PARTS = ["pair", "lan", "address", "many", "later"]
 if len(sys.argv) < 2:
     runs = [subprocess.Popen([sys.executable, "-X", "utf8", __file__, p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for p in PARTS]
     bad = 0
@@ -19,6 +19,7 @@ if len(sys.argv) < 2:
 PART = sys.argv[1]
 T = pathlib.Path(tempfile.mkdtemp(prefix="fwoop-", dir=None if WINDOWS else "/tmp"))
 if WINDOWS: T = T.resolve() # Not a short name like RUNNER~1.
+TEMP = T / "temp"; TEMP.mkdir() # The tests' own files mustn't count as temporary ones, or Fwoop would copy them to be safe.
 procs, failed = [], []
 FIND = None
 
@@ -37,7 +38,7 @@ class Computer:
         """Computers with a different `find` can't find each other by searching, as if on different networks."""
         self.name, self.home, self.port = name, T / name, free_port()
         self.trash = T / f"{name}-trash"; self.trash.mkdir()     # so your real Trash is left alone
-        self.env = {**os.environ, "FWOOP_HOME": str(self.home), "FWOOP_PORT": str(self.port), "FWOOP_FIND_PORT": str(find or FIND), "FWOOP_TRASH": str(self.trash), "FWOOP_RETRY_SECONDS": "2"}
+        self.env = {**os.environ, "FWOOP_HOME": str(self.home), "FWOOP_PORT": str(self.port), "FWOOP_FIND_PORT": str(find or FIND), "FWOOP_TRASH": str(self.trash), "FWOOP_RETRY_SECONDS": "2", **dict.fromkeys(("TMPDIR", "TMP", "TEMP"), str(TEMP))}
         self.clip, self.events, self.p = {}, [], None
         self.run("name", name)
     def run(self, *a, input=None, env={}, cwd=None):
@@ -93,7 +94,7 @@ try:
     a, b, stranger = Computer("mini"), Computer("book"), Computer("stranger")
 
     p, real, _ = pair(a, b, "00000-00000") if PART == "lan" else (None, None, None)
-    if PART in ("many", "speed"):
+    if PART in ("many", "speed", "later"):
         pair(a, b)
     if PART == "lan":
         r = b.json("pair", "00000-00000")
@@ -112,6 +113,8 @@ try:
 
     if PART in ("lan", "many"):
         a.serve()
+    if PART == "later":
+        a.env["FWOOP_LATER_SECONDS"] = "60"; a.serve()      # Long enough to show what isn't down to just trying again.
     if PART == "pair":
         a.serve(); b.serve()      # as when the app is open on both
         def show(c, **env):
@@ -175,7 +178,7 @@ try:
         check("a folder you choose is used at once", r["path"] == str(new.resolve()) and (new / "one.txt").read_text() == "first", str(r))
         r = b.json("folder", T / "missing"); check("a missing folder is refused", r["event"] == "error" and b.json("folder")["path"] == str(new.resolve()), r.get("message"))
 
-    b_started = PART != "pair"
+    b_started = PART not in ("pair", "later")
     if b_started: b.serve()
     src = T / "src"; (src / "Trip/photos/empty").mkdir(parents=True)
     (src / "Trip/notes é 日本.txt").write_text("hello"); (src / "Trip/photos/a.bin").write_bytes(os.urandom(3_000_000))
@@ -347,13 +350,89 @@ try:
         bad = [c.json("address", "book", w)["event"] for w in ("-oProxyCommand=x", "a b", "::1", "http://mac", "mac:99999")]
         check("anything that isn't a name or address is refused, and changes nothing", set(bad) == {"error"} and c.json("address", "book")["address"] == f"127.0.0.1:{a.port}", str(bad))
         c.json("address", "book", "off"); check("an address can be taken away", c.json("address", "book")["address"] is None)
-        b.run("forget", "home"); check("the app hears when one is forgotten", wait(lambda: b.events[-1] == {"event": "peers", "added": None}))
+        n = len(b.events); b.run("forget", "home"); check("the app hears when one is forgotten", wait(lambda: {"event": "peers", "added": None} in b.events[n:]))
 
         # From versions with SSH.
         def older(d): d[0].pop("address", None); d[0].update(ssh="me@mac.example.com", ssh_command="x")
         c.edit_peers(older); check("an SSH address from an older version becomes an ordinary one", c.json("peers")["peers"][0]["address"] == "mac.example.com")
         c.edit_peers(lambda d: d[0].update(ssh="nickname")); check("but not a nickname from SSH's settings", c.json("peers")["peers"][0]["address"] is None)
         c.stop(); os.symlink("/nowhere", c.home / "fwoop"); c.events.clear(); c.serve(); check("and its link for SSH is cleared away", not (c.home / "fwoop").is_symlink())
+
+    if PART == "later":
+        # b is asleep.
+        waiting = lambda c=a: [(i["to"], i["what"]) for i in c.json("waiting")["items"]]
+        told = lambda c, kind: [e for e in c.events if e["event"] == kind]
+        got = lambda n: (b.inbox / n).read_text(encoding="utf-8") if (b.inbox / n).is_file() else None
+        one, trip = src / "one.txt", src / "Trip"
+        r = a.json("send", one); check("without being asked to wait, it just fails", r["event"] == "error" and waiting() == [], r["message"])
+        r = a.json("send", "--wait", one); check("something for a computer that's away waits", r["event"] == "later_added" and r["what"] == "one.txt" and "can't reach book" in r["why"] and waiting() == [("book", "one.txt")], str(r))
+        check("the app hears what's waiting", wait(lambda: told(a, "later") and [i["what"] for i in told(a, "later")[-1]["items"]] == ["one.txt"]))
+        a.json("send", "--wait", one); check("the same thing doesn't wait twice", waiting() == [("book", "one.txt")])
+        a.json("send", "--wait", trip, one); r = a.json("send", "--wait", "--text", input="Milk é\nEggs")
+        check("so do folders and notes, in order", waiting() == [("book", "one.txt"), ("book", "2 items"), ("book", "Milk é.txt")], str(waiting()))
+        r = a.json("send", "--wait", "--clipboard", input="x"); check("text for the clipboard doesn't wait", r["event"] == "error" and len(waiting()) == 3, r["message"])
+        if not WINDOWS: check("what's waiting is private", oct((a.home / "waiting.json").stat().st_mode & 0o777) == "0o600")
+        one.write_text("changed since"); a.stop(); a.events.clear(); a.serve()
+        check("it's still waiting after a restart", wait(lambda: told(a, "later") and len(told(a, "later")[0]["items"]) == 3))
+        time.sleep(2.5); b.serve(); time.sleep(0.5); check("nothing is sent until it's reached", waiting() and not told(b, "received"))
+        start = time.time(); b.json("peers", "--check")      # What the app does when that computer wakes.
+        check("everything goes as soon as that computer gets in touch", wait(lambda: waiting() == [] and len(told(a, "later_ended")) == 3, 15), f"{time.time() - start:.1f} s")
+        check("in order, as it is now", got("one.txt") == "changed since" and tree(b.inbox / "Trip") == want and got("Milk é.txt") == "Milk é\nEggs" and [e["what"] for e in told(a, "later_ended")] == ["one.txt", "2 items", "Milk é.txt"], str(tree(b.inbox).keys())[:200])
+        check("the app hears how each one went", all(e["problem"] is None and e["sent"]["to"] == "book" for e in told(a, "later_ended")) and told(a, "later")[-1]["items"] == [], str(told(a, "later_ended")[-1:])[:200])
+        r = a.json("send", "--wait", one); check("nothing waits when it can go now", r["event"] == "sent" and waiting() == [])
+
+        b.stop(); one.write_text("again"); a.json("send", "--wait", one); time.sleep(0.6)      # Now it's in the middle of looking.
+        b.serve(); b.json("peers", "--check"); start = time.time()
+        check("one that wakes during an attempt isn't missed", wait(lambda: waiting() == [], 15), f"{time.time() - start:.1f} s")
+
+        # Interrupted partway, by the other computer going to sleep.
+        film = src / "film.bin"; film.write_bytes(os.urandom(120_000_000)); tap = socket.create_server(("127.0.0.1", 0)); slow = {"after": 40_000_000}
+        def relay():
+            while True:
+                c, _ = tap.accept()
+                try: s = socket.create_connection(("127.0.0.1", b.port))
+                except OSError: c.close(); continue
+                def go(x, y, up):
+                    n = 0
+                    try:
+                        while (d := x.recv(65536)):
+                            n += len(d)
+                            if up and n > slow["after"]: b.p.kill(); break
+                            y.sendall(d)
+                    except OSError: pass
+                    for q in (x, y):
+                        try: q.shutdown(socket.SHUT_RDWR)
+                        except OSError: pass
+                threading.Thread(target=go, args=(c, s, True), daemon=True).start(); threading.Thread(target=go, args=(s, c, False), daemon=True).start()
+        threading.Thread(target=relay, daemon=True).start()
+        a.edit_peers(lambda d: d[0].update(last_addr=f"127.0.0.1:{tap.getsockname()[1]}"))
+        r = a.json("send", "--wait", film); b.p.wait(5)
+        check("one that's cut off partway waits too", r["event"] == "later_added" and waiting() == [("book", "film.bin")], str(r))
+        slow["after"] = 1 << 40; b.events.clear(); b.serve(); a.events.clear(); b.json("peers", "--check"); wait(lambda: told(a, "later_ended"), 15); r = (told(a, "later_ended") or [{}])[-1].get("sent") or {}
+        check("and carries on from there", r.get("reused", 0) > 20_000_000 and (b.inbox / "film.bin").read_bytes() == film.read_bytes(), str(r)[:200])
+        check("the app can follow it", told(a, "later_started") and told(a, "later_started")[0]["what"] == "film.bin")
+
+        # Things that won't work, however long it waits.
+        b.stop(); note = "keep me"; a.json("send", "--wait", one); a.json("send", "--wait", "--text", input=note); a.events.clear()
+        mine = a.json("waiting")["items"]; r = a.json("waiting", "cancel", mine[1]["id"])
+        check("cancelling gives back what was written", r["event"] == "later_cancelled" and [(i["to"], i["text"]) for i in r["items"]] == [("book", note)] and waiting() == [("book", "one.txt")], str(r))
+        check("and nothing else can be cancelled by mistake", a.json("waiting", "cancel", "zzz")["event"] == "error" and len(waiting()) == 1)
+        one.unlink(); a.events.clear(); b.events.clear(); b.serve(); b.json("peers", "--check"); wait(lambda: told(a, "later_ended"), 15); r = (told(a, "later_ended") or [{}])[-1]
+        check("a file that's gone by then is reported, and doesn't wait any more", "one.txt" in (r.get("problem") or "") and waiting() == [], str(r)[:250])
+        b.stop(); one.write_text("x"); a.json("send", "--wait", one); a.json("send", "--wait", "--text", input=note); a.stop()
+        a.env.update(FWOOP_KEEP_SECONDS="1", FWOOP_LATER_SECONDS="1"); time.sleep(1.1); a.events.clear(); a.serve(); wait(lambda: len(told(a, "later_ended")) == 2, 20)
+        check("after a week it gives up, and gives back a note", waiting() == [] and [("for a week" in (e["problem"] or ""), e["text"]) for e in told(a, "later_ended")] == [(True, None), (True, note)], str(told(a, "later_ended"))[:300])
+        a.stop(); a.env.pop("FWOOP_KEEP_SECONDS"); a.events.clear(); a.serve(); a.json("send", "--wait", one); time.sleep(1.5); b.events.clear(); b.serve()
+        check("without hearing from it, it still finds out by trying", wait(lambda: waiting() == [] and told(b, "received"), 15))
+
+        # Something in the temporary folder may be gone by the time it can be sent, such as a picture pasted into a note.
+        b.stop(); pic = TEMP / "Image.png"; pic.write_bytes(b"picture")
+        copies = lambda: [f for f in (a.home / "waiting").rglob("*") if f.is_file()]
+        ids = [a.json("send", "--wait", pic)["id"] for _ in range(2)]; check("temporary files are copied, but don't wait twice either", len(copies()) == 1 and ids[0] == ids[1] and len(waiting()) == 1, str(ids))
+        pic.write_bytes(b"Picture"); new = a.json("send", "--wait", pic)["id"]; pic.unlink(); kept = len(copies()); a.json("waiting", "cancel", new)
+        check("a changed one waits as well, and its copy goes when it's cancelled", kept == 2 and len(copies()) == 1 and [w for _, w in waiting()] == ["Image.png"], f"{kept} then {len(copies())}")
+        a.events.clear(); b.events.clear(); b.serve(); b.json("peers", "--check"); check("so they still arrive, and the copy goes", wait(lambda: waiting() == [] and (b.inbox / "Image.png").is_file() and not copies(), 15) and (b.inbox / "Image.png").read_bytes() == b"picture")
+        b.stop(); pic.write_bytes(b"x"); a.json("send", "--wait", pic); a.json("send", "--wait", one); a.run("forget", "book"); check("forgetting a computer forgets what was waiting for it", json.loads((a.home / "waiting.json").read_text()) == [] and not copies())
 
     if PART == "speed":
         huge = T / "huge.bin"

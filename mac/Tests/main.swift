@@ -300,8 +300,9 @@ try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath:
 check("a send that stops halfway isn't called a success", run(Core(helper: cutOff), ["send"]).1 == "Fwoop stopped unexpectedly")
 // Pairing and forgetting outside the app, as the fwoop command does. The app hears about it from the core.
 final class SilentToast: Toast { var said: [String] = []; override func show(_ title: String, _ detail: String, files: [URL], problem: Bool, seconds: Double) { said.append(title) } }
+var heard2: [Sounds.Kind] = []
 let mine = computer("mine"), guest = computer("guest"), told = SilentToast()
-let watching = App(core: mine, settings: UserDefaults(suiteName: suite)!, tool: tool, toast: told), watchingMenu = NSMenu()
+let watching = App(core: mine, settings: UserDefaults(suiteName: suite)!, tool: tool, toast: told, sounds: Sounds(settings: UserDefaults(suiteName: suite)!, player: { heard2.append($0) })), watchingMenu = NSMenu()
 watching.icon = MenuIcon { _ in }
 var running = false, minePort = 0; mine.onEvent = { if $0["event"] as? String == "ready" { running = true; minePort = $0["port"] as? Int ?? 0 }; watching.handle($0) }
 mine.start(name: "Mine"); wait { running }
@@ -344,7 +345,38 @@ let kept = giveAddress(" 127.0.0.1:1 "); wait { farItems().contains { $0.title =
 check("one that doesn't answer is saved anyway, and its row is how to change it", kept == "Saved, but it doesn't work right now" && !changed.contains("Add Address…") && changed.last == "Address: 127.0.0.1:1", "\(kept ?? "-") \(changed)")
 let gone1 = giveAddress(""); wait { farItems().contains { $0.title == "Add Address…" } }
 check("and an address can be taken away", gone1 == "Address removed" && farItems().contains { $0.title == "Add Address…" }, "\(gone1 ?? "-") \(farItems().map(\.title))")
+far2.stop()
+
+// Sending to one that's away: it waits, and goes when that computer is back.
+let letter = root.appendingPathComponent("letter.txt"); try! "Dear Mac".write(to: letter, atomically: true, encoding: .utf8)
+func waitingRows() -> [String] { rows().filter { $0.hasPrefix("Waiting") } }
+func cancelWaiting(_ title: String) { _ = rows(); let i = watchingMenu.items.first { $0.title.hasPrefix("Waiting") }!.submenu!.items.first { $0.title == title }!; NSApp.sendAction(i.action!, to: i.target, from: i) }
+_ = run(mine, ["address", "Far Mac", "off"]); let calm = heard2.count
+watching.transfer(["send", "--wait", "--to", "Far Mac", "--", letter.path], to: "Far Mac"); wait(20) { told.said.last == "Waiting for Far Mac" && !waitingRows().isEmpty }
+check("a file for a Mac that's away waits, without a sound", told.said.last == "Waiting for Far Mac" && waitingRows() == ["Waiting for Far Mac: letter.txt"] && heard2.count == calm, "\(told.said.last ?? "-") \(waitingRows())")
+watching.transfer(["send", "--wait", "--text", "--to", "Far Mac"], input: "Buy milk", to: "Far Mac"); wait(20) { waitingRows().count == 2 }
+let both2 = waitingRows(); cancelWaiting("Cancel"); wait { waitingRows().count == 1 }; let afterFile = waitingRows(), draft1 = watching.pane.draft
+cancelWaiting("Cancel"); wait { waitingRows().isEmpty }; wait { !watching.pane.draft.isEmpty }
+check("the menu can cancel each one, and gives back a note", both2 == ["Waiting for Far Mac: letter.txt", "Waiting for Far Mac: Buy milk.txt"] && afterFile == ["Waiting for Far Mac: Buy milk.txt"] && draft1.isEmpty && waitingRows().isEmpty && watching.pane.draft == "Buy milk", "\(both2) \(afterFile) \(watching.pane.draft)")
+watching.pane.fill(""); watching.pane.panel.orderOut(nil)
+watching.transfer(["send", "--wait", "--to", "Far Mac", "--", letter.path], to: "Far Mac"); wait(20) { waitingRows().count == 1 }
+var arrivedFar = 0; far2.onEvent = { if $0["event"] as? String == "received" { arrivedFar += 1 } }; far2.start(name: "Far Mac")
+wait(2) { false }; _ = run(far2, ["peers", "--check"]) // What the app there does when it wakes.
+wait(20) { told.said.last == "Sent to Far Mac" && arrivedFar == 1 }
+check("it goes when that Mac gets in touch, and says so with a sound", told.said.last == "Sent to Far Mac" && arrivedFar == 1 && waitingRows().isEmpty && heard2.count == calm + 1 && heard2.last == .send, "\(told.said.last ?? "-") \(arrivedFar) \(waitingRows()) \(heard2.count - calm)")
 far2.stop(); mine.stop()
+
+// The same, from made-up reports: one that's cut off partway, one that can't be sent, and a long list.
+let laterItems = { (n: Int) -> JSON in fromCore(["event": "later", "items": (1...n).map { ["id": "\($0)", "to": "MacBook", "what": $0 == 1 ? "A very long name for a quarterly report, final.pdf" : "\($0).txt"] }]) }
+watching.handle(laterItems(7)); let long = rows(); let firstRows = Array(long.prefix(6))
+check("a long list doesn't take over the menu", firstRows == ["Waiting for MacBook: A very long name for…t, final.pdf", "Waiting for MacBook: 2.txt", "Waiting for MacBook: 3.txt", "Waiting for MacBook: 4.txt", "Waiting for MacBook: 5.txt", "-And 2 more"], "\(firstRows)")
+watching.handle(laterItems(2)); watching.handle(fromCore(["event": "later_started", "id": "1", "to": "MacBook", "what": "x"]))
+watching.handle(fromCore(["event": "later_progress", "id": "1", "step": ["event": "progress", "bytes": 1_000_000, "total": 4_000_000, "name": "x"]]))
+let onItsWay = Array(rows().prefix(2)); watching.handle(fromCore(["event": "later_paused", "id": "1"])); let backAgain = Array(rows().prefix(2))
+check("one that's on its way counts, and waits again if it's cut off", onItsWay == ["-Sending to MacBook: 1 of 4 MB", "Waiting for MacBook: 2.txt"] && backAgain.allSatisfy { $0.hasPrefix("Waiting") }, "\(onItsWay) \(backAgain)")
+watching.handle(fromCore(["event": "later_ended", "id": "2", "to": "MacBook", "what": "2.txt", "sent": NSNull(), "problem": "MacBook couldn't be reached for a week", "text": "my words"]))
+check("one that never went is reported, and what was written comes back", told.said.last == "Send Failed" && watching.pane.draft == "my words" && waitingRows().count == 1, "\(told.said.last ?? "-") \(watching.pane.draft)")
+watching.pane.panel.orderOut(nil)
 
 // Updates. A stand-in answers for GitHub, so nothing here uses the internet.
 var questions: [URLRequest] = [], reply: ((Data?, URLResponse?, Error?) -> Void)?

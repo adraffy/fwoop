@@ -106,7 +106,7 @@ final class PastePane: NSObject {
 
     /// Puts back something that didn't send, so nothing you wrote is lost. Shows the window without
     /// taking you away from what you're doing now.
-    func giveBack(_ what: Item, for name: String) {
+    func giveBack(_ what: Item, for name: String, why: String = "Send failed. Return tries again.") {
         switch what {
         case .files(let f):
             guard attached.isEmpty, text.string.isEmpty else { return }
@@ -116,7 +116,7 @@ final class PastePane: NSObject {
             text.string = text.string.isEmpty ? s : s + "\n\n" + text.string
         }
         if who.itemTitles.contains(name) { who.selectItem(withTitle: name) }
-        hint.stringValue = "Send failed. Return tries again."
+        hint.stringValue = why
         panel.orderFrontRegardless()
     }
 

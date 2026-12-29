@@ -53,6 +53,33 @@ pub struct Peer {
     pub ssh: Option<String>,
 }
 
+/// Something to send once a computer can be reached.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+pub struct Later {
+    pub id: String,
+    /// The other computer's key.
+    pub to: String,
+    pub since: u64,
+    #[serde(flatten)]
+    pub what: What,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum What {
+    Files(Vec<PathBuf>),
+    Note { name: String, text: String },
+}
+
+impl Later {
+    pub fn text(&self) -> Option<&str> {
+        match &self.what {
+            What::Note { text, .. } => Some(text),
+            What::Files(_) => None,
+        }
+    }
+}
+
 /// A name that's safe to show, or nothing.
 pub fn local_name(s: &str) -> Option<String> {
     let s = s.trim().trim_end_matches(".local");
@@ -236,6 +263,30 @@ impl Home {
         })
     }
 
+    /// What's waiting for computers that are away, oldest first.
+    pub fn later(&self) -> Vec<Later> {
+        fs::read(self.dir.join("waiting.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    /// Where copies are kept of things to send that may not be there later.
+    pub fn copies(&self, id: &str) -> PathBuf {
+        self.dir.join("waiting").join(id)
+    }
+
+    pub fn drop_copies(&self, id: &str) {
+        if id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let _ = fs::remove_dir_all(self.copies(id));
+        }
+    }
+
+    pub fn edit_later(&self, f: impl FnOnce(&mut Vec<Later>)) -> Result<()> {
+        self.locked(|| {
+            let mut all = self.later();
+            f(&mut all);
+            write_private(&self.dir.join("waiting.json"), &serde_json::to_vec_pretty(&all)?)
+        })
+    }
+
     pub fn peers(&self) -> Result<Vec<Peer>> {
         let mut peers: Vec<Peer> = match fs::read(self.dir.join("peers.json")) {
             Ok(b) => serde_json::from_slice(&b).context("peers.json is damaged")?,
@@ -300,11 +351,18 @@ impl Home {
     }
 
     pub fn forget(&self, name: &str) -> Result<bool> {
-        self.edit_peers(|peers| {
+        let gone = self.edit_peers(|peers| {
             let before = peers.len();
             peers.retain(|p| !p.name.eq_ignore_ascii_case(name));
             peers.len() != before
-        })
+        })?;
+        if gone && !self.later().is_empty() {
+            let known = self.peers()?;
+            let mut gone = vec![];
+            self.edit_later(|all| all.retain(|l| known.iter().any(|p| p.key == l.to) || { gone.push(l.id.clone()); false }))?;
+            gone.iter().for_each(|id| self.drop_copies(id));
+        }
+        Ok(gone)
     }
 
     /// Finds the computer to talk to. With only one paired, there's nothing to choose.
