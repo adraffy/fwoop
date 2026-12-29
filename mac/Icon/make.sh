@@ -1,7 +1,7 @@
 #!/bin/sh
 # Turns AppIcon.svg into AppIcon.icns, and draws the README's pictures of the menu bar icon and of how Fwoop works
-# (Tour.swift) with the app's own code. Also draws the picture for shared links (Social.swift). Only needed after changing
-# how any of those look.
+# (Tour.swift) with the app's own code. That one also draws the picture for shared links. Only needed after changing how any
+# of those look.
 set -e
 cd "$(dirname "$0")"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
@@ -59,7 +59,4 @@ swiftc ../Sources/MenuIcon.swift "$T/main.swift" -o "$T/menu"
 
 mkdir "$T/tour" && cp Tour.swift "$T/tour/main.swift"
 swiftc -swift-version 5 $(ls ../Sources/*.swift | grep -v main.swift) "$T/tour/main.swift" -o "$T/draw-tour"
-"$T/draw-tour" tour.png
-
-swiftc Social.swift -o "$T/draw-social"
-"$T/draw-social" social.png
+"$T/draw-tour" tour.png social.png

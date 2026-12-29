@@ -1,4 +1,4 @@
-// Draws tour.png, the README's picture of how Fwoop works. The tiles, note window, icon and menu items come from
+// Draws tour.png, the README's picture of how Fwoop works, and social.png, which shows up with links to it on GitHub. The tiles, note window, icon and menu items come from
 // the app's own code, with made-up computers, so running make.sh again keeps the picture true.
 import AppKit
 
@@ -71,7 +71,7 @@ func keys(_ caps: [String], centeredAt x: CGFloat, _ y: CGFloat) {
         let r = NSRect(x: left, y: y, width: side, height: side)
         raised(3) { rgb(0xCFC2E8).setFill(); round(r.offsetBy(dx: 0, dy: 2.5), 8).fill() }
         NSColor.white.setFill(); round(r, 8).fill()
-        text(k, r.midX - width(k, f) / 2, r.minY + 7.5, f, grape)
+        text(k, r.midX - width(k, f) / 2, r.minY + (k == "⌃" ? 11.5 : 7.5), f, grape) // That one is drawn high.
         left += side + gap
     }
 }
@@ -96,11 +96,19 @@ menu.update()
 let moves = Moves(); moves.update(moves.start("Receiving from MacBook"), report)
 UserDefaults.standard.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: temp)
 
-func drawMenu(_ r: NSRect) {
+/// With `pointing`, it starts at the actions, and the pointer is on the first one.
+func drawMenu(_ r: NSRect, pointing: Bool = false) {
     raised { NSColor.white.setFill(); round(r, 11).fill() }
     let font = NSFont.menuFont(ofSize: 13)
     var y = r.minY + 6
-    for i in menu.items where y < r.maxY {
+    // Leaves out what only needs doing once.
+    let items = pointing ? menu.items.drop { !$0.title.hasPrefix("Paste") }.filter { $0.image == nil } : menu.items
+    for i in items where y < r.maxY {
+        if pointing && i == items.first {
+            grape.setFill(); round(NSRect(x: r.minX + 5, y: y, width: r.width - 10, height: 22), 6).fill()
+            text(i.title, r.minX + 28, y + 2.5, font, .white); text("⌃⌥V", r.maxX - 16 - width("⌃⌥V", font), y + 2.5, font, .white)
+            y += 23; continue
+        }
         if i.isSeparatorItem { rgb(0xE2DEE9).setFill(); NSRect(x: r.minX + 14, y: y + 5, width: r.width - 28, height: 1).fill(); y += 11; continue }
         if i.state == .on { text("✓", r.minX + 11, y + 2.5, .systemFont(ofSize: 12, weight: .semibold), .labelColor) }
         let icon = i.image.map { tinted($0, .labelColor, $0.size) }, indent: CGFloat = icon == nil ? 28 : 50
@@ -109,6 +117,20 @@ func drawMenu(_ r: NSRect) {
         if !i.keyEquivalent.isEmpty { let k = "⌃⌥" + i.keyEquivalent.uppercased(); text(k, r.maxX - 16 - width(k, font), y + 2.5, font, .tertiaryLabelColor) }
         if i.submenu != nil { text("›", r.maxX - 22, y - 0.5, .systemFont(ofSize: 17), .secondaryLabelColor) }
         y += 23
+    }
+}
+
+/// Fwoop's icon at `left`, looking chosen, and the usual things on the right.
+func menuBar(_ s: NSRect, _ left: CGFloat, _ label: String) {
+    let f = NSFont.monospacedDigitSystemFont(ofSize: 13.5, weight: .medium)
+    rgb(0x3B1A78, 0.13).setFill(); round(NSRect(x: left - 9, y: s.minY + 4, width: label.isEmpty ? 30 : 34 + width(label, f), height: 22), 6).fill()
+    place(tinted(MenuIcon.image(label.isEmpty ? .paired : .moving(2)), .labelColor, NSSize(width: 18, height: 18)), NSRect(x: left - 3, y: s.minY + 6, width: 18, height: 18))
+    text(label, left + 16, s.minY + 6.5, f, .labelColor)
+    var x = s.maxX - 60
+    text("9:41", x, s.minY + 6.5, f, .labelColor)
+    for n in ["battery.75percent", "wifi"] {
+        let i = NSImage(systemSymbolName: n, accessibilityDescription: nil)!.withSymbolConfiguration(.init(pointSize: 14, weight: .medium))!
+        x -= i.size.width + 12; place(i, NSRect(x: x, y: s.minY + 15 - i.size.height / 2, width: i.size.width, height: i.size.height))
     }
 }
 
@@ -175,18 +197,57 @@ let tour = canvas(page.width, page.height) {
 
     panel(1, 1, "See how it's going", "Larger transfers show a percentage, with details in the menu.") { s in
         NSColor.white.withAlphaComponent(0.72).setFill(); NSRect(x: s.minX, y: s.minY, width: s.width, height: 30).fill()
-        let f = NSFont.monospacedDigitSystemFont(ofSize: 13.5, weight: .medium), left = s.minX + 128
-        rgb(0x3B1A78, 0.13).setFill(); round(NSRect(x: left - 9, y: s.minY + 4, width: 34 + width(moves.label, f), height: 22), 6).fill()
-        place(tinted(MenuIcon.image(.moving(2)), .labelColor, NSSize(width: 18, height: 18)), NSRect(x: left - 3, y: s.minY + 6, width: 18, height: 18))
-        text(moves.label, left + 16, s.minY + 6.5, f, .labelColor)
-        var x = s.maxX - 60
-        text("9:41", x, s.minY + 6.5, f, .labelColor)
-        for n in ["battery.75percent", "wifi"] {
-            let i = NSImage(systemSymbolName: n, accessibilityDescription: nil)!.withSymbolConfiguration(.init(pointSize: 14, weight: .medium))!
-            x -= i.size.width + 12; place(i, NSRect(x: x, y: s.minY + 15 - i.size.height / 2, width: i.size.width, height: i.size.height))
-        }
+        let left = s.minX + 128
+        menuBar(NSRect(x: s.minX, y: s.minY, width: s.width, height: 30), left, moves.label)
         drawMenu(NSRect(x: left - 9, y: s.minY + 36, width: 300, height: 420))
     }
 }
-try! tour.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
+/// Draws at another size, from a corner.
+func scaled(_ by: CGFloat, _ x: CGFloat, _ y: CGFloat, _ draw: () -> Void) {
+    NSGraphicsContext.saveGraphicsState()
+    let c = NSGraphicsContext.current!.cgContext
+    c.translateBy(x: x, y: y); c.scaleBy(x: by, y: by); draw()
+    NSGraphicsContext.restoreGraphicsState()
+}
+/// The name. Its F is the app icon's, with the numbers from AppIcon.svg, and the other letters are built the same way:
+/// straight cuts, cut corners, and the same slant.
+func name(_ size: CGFloat, _ x: CGFloat, _ y: CGFloat) {
+    typealias P = (CGFloat, CGFloat)
+    func shape(_ color: NSColor, _ all: [[P]]) {
+        let p = NSBezierPath(); p.windingRule = .evenOdd
+        for points in all { p.move(to: NSPoint(x: points[0].0, y: points[0].1)); points.dropFirst().forEach { p.line(to: NSPoint(x: $0.0, y: $0.1)) }; p.close() }
+        color.setFill(); p.fill()
+    }
+    scaled(size, x, y) {
+        NSGraphicsContext.current!.cgContext.concatenate(CGAffineTransform(a: 1, b: 0, c: -tan(10 * .pi / 180), d: 1, tx: 0, ty: 0))
+        for (left, top) in [(19, 32), (11, 48), (21, 64)] as [P] { shape(rgb(0xC79BFF), [[(left, top), (32, top), (32, top + 5.5), (left, top + 5.5)]]) }
+        shape(.white, [[(38, 21), (66, 21), (81, 36), (81, 46), (54, 46), (54, 54), (72, 54), (72, 67), (54, 67), (54, 81), (38, 81)]])
+        shape(rgb(0xC79BFF), [[(66, 21), (81, 36), (66, 36)]])
+        let t: CGFloat = 39, b: CGFloat = 81, cut: CGFloat = 9, wide: CGFloat = 37
+        let w: [P] = [(0, t), (13, t), (17.5, 63), (22, t), (32, t), (36.5, 63), (41, t), (54, t), (45, b), (30.5, b), (27, 62), (23.5, b), (9, b)]
+        let hole: [P] = [(16, t + 11), (wide - 16, t + 11), (wide - 13, t + 14), (wide - 13, b - 14), (wide - 16, b - 11), (16, b - 11), (13, b - 14), (13, t + 14)]
+        let o: [P] = [(cut, t), (wide - cut, t), (wide, t + cut), (wide, b - cut), (wide - cut, b), (cut, b), (0, b - cut), (0, t + cut)]
+        let p: [P] = [(0, t), (wide - cut, t), (wide, t + cut), (wide, b - cut), (wide - cut, b), (13, b), (13, b + 16), (0, b + 16)]
+        for (at, points) in [(85, [w]), (140.5, [o, hole]), (181.5, [o, hole]), (222.5, [p, hole])] as [(CGFloat, [[P]])] {
+            shape(.white, points.map { $0.map { ($0.0 + at, $0.1) } })
+        }
+    }
+}
+
+// 1280 by 640 pixels, which GitHub asks for. Big and simple, because chats show it small.
+let social = canvas(640, 320) {
+    grape.setFill(); NSRect(x: 0, y: 0, width: 640, height: 320).fill()
+    name(1.26, 38, 32)
+    text("Copy here, paste there", 40, 176, .systemFont(ofSize: 24, weight: .medium), lilac)
+    scaled(1.3, 0, 0) {
+        keys(["⌘", "C"], centeredAt: 70, 176); keys(["⌃", "⌥", "V"], centeredAt: 212, 176)
+        text("→", 122, 180, .systemFont(ofSize: 22, weight: .medium), lilac)
+    }
+    rgb(0xF3EDFF).setFill(); NSRect(x: 0, y: 0, width: 640, height: 40).fill()
+    scaled(40.0 / 30, 0, 0) { menuBar(NSRect(x: 0, y: 0, width: 480, height: 30), 302, "") }
+    scaled(1.18, 390, 48) { drawMenu(NSRect(x: 0, y: 0, width: 198, height: 300), pointing: true) }
+}
+for (n, picture) in [tour, social].enumerated() {
+    try! picture.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[n + 1]))
+}
 exit(0)
