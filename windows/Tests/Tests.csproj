@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>12</LangVersion>
+    <Prefer32Bit>false</Prefer32Bit>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <ApplicationManifest>..\Fwoop.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Tests.cs" />
+    <Compile Include="..\Sources\*.cs" Exclude="..\Sources\Program.cs" />
+    <EmbeddedResource Include="..\..\mac\Sounds\send.wav" LogicalName="send.wav" />
+    <EmbeddedResource Include="..\..\mac\Sounds\receive.wav" LogicalName="receive.wav" />
+    <EmbeddedResource Include="..\Icon\Fwoop.ico" LogicalName="Fwoop.ico" />
+    <Reference Include="Microsoft.CSharp" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="UIAutomationClient" />
+    <Reference Include="UIAutomationTypes" />
+    <Reference Include="WindowsBase" />
+  </ItemGroup>
+</Project>

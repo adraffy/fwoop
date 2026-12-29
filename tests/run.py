@@ -326,7 +326,8 @@ try:
 
         cut.update(times=99, up=True, then=0); film.write_bytes(os.urandom(size)); through(); a.json("send", film); left = hidden()
         b.stop(); b.env["FWOOP_KEEP_SECONDS"] = "1"; time.sleep(1.1); b.events.clear(); b.serve(); swept = wait(lambda: not hidden())
-        check("what nobody carries on with is cleaned up", len(left) == 1 and swept and unfinished() == {}, f"{len(left)} left, then {len(hidden())}")
+        time.sleep(0.5) # The list is updated just after the folder is gone. Reading it over and over could get in the way on Windows.
+        check("what nobody carries on with is cleaned up", len(left) == 1 and swept and unfinished() == {}, f"{len(left)} left, then {len(hidden())}, listed: {unfinished()}")
         cut.update(times=0)
 
     if PART == "address":

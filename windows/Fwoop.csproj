@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- For the .NET Framework that comes with Windows 10 and 11, so there's nothing else to install. -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>Fwoop</AssemblyName>
+    <RootNamespace>Fwoop</RootNamespace>
+    <LangVersion>12</LangVersion>
+    <Platforms>AnyCPU</Platforms>
+    <Prefer32Bit>false</Prefer32Bit>
+    <ApplicationIcon>Icon\Fwoop.ico</ApplicationIcon>
+    <ApplicationManifest>Fwoop.manifest</ApplicationManifest>
+    <Product>Fwoop</Product>
+    <AssemblyTitle>Fwoop</AssemblyTitle>
+    <Company>Fwoop</Company>
+    <Copyright>MIT license</Copyright>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NoWarn>CS0649</NoWarn> <!-- Some fields are only set by the tests. -->
+    <!-- No folder names from the computer that built it. -->
+    <DebugType>none</DebugType>
+    <PathMap>$(MSBuildProjectDirectory)=.</PathMap>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Sources\*.cs" />
+    <EmbeddedResource Include="..\mac\Sounds\send.wav" LogicalName="send.wav" />
+    <EmbeddedResource Include="..\mac\Sounds\receive.wav" LogicalName="receive.wav" />
+    <EmbeddedResource Include="Icon\Fwoop.ico" LogicalName="Fwoop.ico" />
+    <Reference Include="Microsoft.CSharp" />
+    <Reference Include="System.Web.Extensions" />
+  </ItemGroup>
+</Project>

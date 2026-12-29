@@ -2,9 +2,9 @@
 name: Tests
 on:
   push:
-    paths: ["core/**", "mac/**", "tests/**", ".github/workflows/tests.yml"]
+    paths: ["core/**", "mac/**", "windows/**", "tests/**", ".github/workflows/tests.yml"]
   pull_request:
-    paths: ["core/**", "mac/**", "tests/**", ".github/workflows/tests.yml"]
+    paths: ["core/**", "mac/**", "windows/**", "tests/**", ".github/workflows/tests.yml"]
 permissions:
   contents: read
 concurrency:
@@ -49,12 +49,25 @@ jobs:
             ~/.cargo/registry
             core/target
           key: windows-${{ hashFiles('core/Cargo.lock') }}
-      - name: Build the core
-        run: cargo build --release
-        working-directory: core
+      - name: Build the core and the app
+        run: windows/build.ps1
       - name: Unit tests
         run: cargo test --release
         working-directory: core
       - name: End-to-end tests
         if: ${{ !cancelled() }}
         run: python tests/run.py
+      - name: App tests
+        if: ${{ !cancelled() }}
+        run: |
+          dotnet build windows/Tests/Tests.csproj -c Release -o windows/build/tests --nologo -v quiet
+          if ($LASTEXITCODE) { exit 1 }
+          windows/build/tests/Tests.exe windows/build/Fwoop/cli/fwoop.exe windows/build/pictures
+        timeout-minutes: 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: Fwoop for Windows
+          path: |
+            windows/build/Fwoop
+            windows/build/pictures

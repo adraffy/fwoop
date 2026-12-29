@@ -15,6 +15,19 @@ Sends files, folders and text straight between your own computers, on the same n
    into the other. The window says what it's waiting for and closes itself once they're paired.
 4. On both, choose **Allow Pasting From Here** and allow Fwoop.
 
+## Windows
+There's an early Windows app too, for 64-bit Windows 10 and 11. It isn't in a release yet, so you have to
+[build it](#build-it-yourself). To set it up:
+
+1. Put the whole `Fwoop` folder somewhere it can stay, and open `Fwoop.exe` in it. It isn't from a registered developer, so
+   Windows may say it protected your PC: choose **More info**, then **Run anyway**.
+2. When the firewall asks about `fwoop.exe`, allow it. Otherwise this PC can send and paste, but nothing can reach it.
+3. The F is by the clock, or behind the arrow there. Drag it out to keep it in sight. The first time, the **Pair** window
+   opens by itself.
+
+It works like the Mac app, except that the shortcuts are Windows-Alt-V and Windows-Alt-N, and pasting in one step needs no
+permission. For the command line, use `cli\fwoop.exe` in the same folder.
+
 ## Use
 | Do this | Result |
 |---|---|
@@ -114,14 +127,19 @@ If you had to choose a different port, add it to the address, like `home.example
 - Nobody has independently reviewed this code.
 
 ## Build it yourself
-Run `mac/build.sh`, which makes `mac/build/Fwoop.app`. It needs [Rust](https://rustup.rs) and Apple's command line
-tools (`xcode-select --install`). The app only runs on Macs with the same kind of chip as the one that built it.
+**On a Mac:** run `mac/build.sh`, which makes `mac/build/Fwoop.app`. It needs [Rust](https://rustup.rs) and Apple's command
+line tools (`xcode-select --install`). The app only runs on Macs with the same kind of chip as the one that built it.
+
+**On Windows:** run `windows\build.ps1` in PowerShell, which makes the folder `windows\build\Fwoop`. It needs
+[Rust](https://rustup.rs), [Python](https://www.python.org) and the [.NET SDK](https://dotnet.microsoft.com/download).
+The app itself needs nothing extra.
 
 ## Layout
 - `core/`: Rust. Pairing, encryption, connections and files. Also a command line tool; run `fwoop help`.
 - `mac/`: Swift. Menu bar, shortcuts, drop zone, note window and clipboard. It runs the core and swaps JSON lines
-  with it, which is how a Windows app would work too.
-- `tests/run.py` checks the core. `tests/app.sh` checks the Mac app.
+  with it.
+- `windows/`: C#. The same for Windows, on the .NET Framework that comes with it.
+- `tests/run.py` checks the core. `tests/app.sh` checks the Mac app, and `windows/Tests` the Windows app.
 
 ## License
 

@@ -30,8 +30,19 @@ for how people use it.
   - `MenuIcon.swift`: draws the menu bar icon in code: not paired, paired, moving and problem
   - `mac/Icon/`: the app icon, and the README's pictures of the menu bar icon and of how Fwoop works (`Tour.swift`).
     Run `mac/Icon/make.sh` after changing `AppIcon.svg`, `MenuIcon.swift`, or how the menu, tiles or note window look.
+- `windows/`: C# and Windows Forms app for the area by the clock. It does the same as the Mac app, in Windows' words, so
+  change both together. It uses .NET Framework 4.8, which is part of Windows 10 and 11, so there's nothing to install and
+  no packages. `Sources/App.cs` ties it together.
+  - `Core.cs`, `Json.cs`: running the core and reading its answers
+  - `Dialogs.cs`: the pairing and note windows, and questions
+  - `Moves.cs`, `Computers.cs`, `DropZone.cs`, `TrayIcon.cs`: as on the Mac
+  - `Explorer.cs`: the folder someone is looking at, and pressing Ctrl+V where a paste was asked for
+  - `Toast.cs`: its own notifications, because a file can't be dragged out of Windows' own
+  - `Win.cs`, `Ui.cs`, `Theme.cs`: calls to Windows, timers and shortcuts, and light and dark mode
+  - `Tests/Tests.cs`: the app's code against the real core. At GitHub it also uses the real clipboard, keyboard and Explorer.
 - `tests/`: end-to-end tests. `run.py` works on a Mac and on Windows.
-- `.github/workflows/tests.yml`: runs everything on a Mac and the core on Windows after each push that changes code.
+- `.github/workflows/tests.yml`: runs everything on a Mac and on Windows after each push that changes code. The Windows
+  run keeps the built app and pictures of its windows, as `Fwoop for Windows`.
 
 ## Build and test
 ```sh
@@ -43,6 +54,9 @@ tests/app.sh                     # the Mac app's code against the real core
 tests/app.sh some/folder         # also saves pictures of its windows
 (cd core && cargo check --target x86_64-pc-windows-gnu)   # keep Windows compiling
 ```
+On Windows, `windows\build.ps1` makes `windows\build\Fwoop` and a zip of it, and `windows\Tests` is built with `dotnet build`.
+A Mac can't build that app, so push a branch, let GitHub test it, and look at the pictures it took.
+
 Run all of these after changing `core/`, and check that GitHub's Mac and Windows runs pass too. Everything works with Apple's command line tools; Xcode isn't needed.
 
 ## Versions and releases
@@ -154,12 +168,21 @@ Run all of these after changing `core/`, and check that GitHub's Mac and Windows
   changes if it's opened with permission for that, a dot doesn't hide a folder, and `HOME` can't be trusted.
 - `core/.cargo/config.toml` turns on hardware encryption for ARM. Without it, LAN transfers are several times slower.
 
+- Windows ignores case, so `Fwoop.exe` and `fwoop.exe` can't share a folder. That's why the core is in `cli`.
+- On Windows, what's piped to a program may start with a byte order mark, even from the app, if that PC uses UTF-8. The core
+  leaves it out with `without_mark`.
+- Windows doesn't say when a drag starts. The app listens for the small `SysDragImage` window that appears then.
+- The Windows shortcuts are Win+Alt, because Ctrl+Alt types letters on many keyboards. Letting go of Win or Alt would open a
+  menu, so the app presses a key that does nothing first.
+- Text is `\n` between computers and `\r\n` on Windows' clipboard.
+
 ## Not done yet
 - Pairing and connecting have worked between two real Macs on one Wi-Fi network. Hotkeys, the drop zone and
   pasting into Finder are untested by hand.
 - Connecting by address has only been tested between copies on one Mac, not over Tailscale or a forwarded port.
-- No Windows app. The core passes its tests on Windows at GitHub, but nobody has used it on a real PC, where the
-  firewall asks before letting it receive. It also expects Downloads to be in its usual place.
+- The Windows app passes its tests at GitHub, but nobody has used it on a real PC, where the firewall asks before letting it
+  receive. It hasn't been tried with several screens or sizes other than 100%, and it expects Downloads to be in its usual
+  place. It isn't signed, isn't in a release, and doesn't put `fwoop` on the path.
 - Nothing wakes a sleeping computer: things only wait for it. There's no picker for 3 or more.
 - No direct Mac-to-Mac Wi-Fi, for networks that keep devices apart.
 - No independent security review.
