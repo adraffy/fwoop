@@ -237,15 +237,17 @@ func name(_ size: CGFloat, _ x: CGFloat, _ y: CGFloat) {
 // 1280 by 640 pixels, which GitHub asks for. Big and simple, because chats show it small.
 let social = canvas(640, 320) {
     grape.setFill(); NSRect(x: 0, y: 0, width: 640, height: 320).fill()
-    name(1.26, 38, 32)
-    text("Copy here, paste there", 40, 176, .systemFont(ofSize: 24, weight: .medium), lilac)
-    scaled(1.3, 0, 0) {
-        keys(["⌘", "C"], centeredAt: 70, 176); keys(["⌃", "⌥", "V"], centeredAt: 212, 176)
-        text("→", 122, 180, .systemFont(ofSize: 22, weight: .medium), lilac)
+    // The tagline fits under "Fwoo", beside the p's tail. It and the keys line up with the foot of the F.
+    name(1.39, 33, 48)
+    let small = NSFont.systemFont(ofSize: 24, weight: .medium)
+    text("Copy here, paste there", 64.5, 190 - small.ascender, small, lilac)
+    scaled(1.3, 66, 230) {
+        keys(["⌘", "C"], centeredAt: 39, 0); keys(["⌃", "⌥", "V"], centeredAt: 181, 0)
+        text("→", 91, 4, .systemFont(ofSize: 22, weight: .medium), lilac)
     }
     rgb(0xF3EDFF).setFill(); NSRect(x: 0, y: 0, width: 640, height: 40).fill()
-    scaled(40.0 / 30, 0, 0) { menuBar(NSRect(x: 0, y: 0, width: 480, height: 30), 302, "") }
-    scaled(1.18, 390, 48) { drawMenu(NSRect(x: 0, y: 0, width: 198, height: 300), pointing: true) }
+    scaled(40.0 / 30, 0, 0) { menuBar(NSRect(x: 0, y: 0, width: 480, height: 30), 316, "") }
+    scaled(1.18, 409, 48) { drawMenu(NSRect(x: 0, y: 0, width: 182, height: 300), pointing: true) }
 }
 for (n, picture) in [tour, social].enumerated() {
     try! picture.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[n + 1]))
