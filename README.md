@@ -71,6 +71,8 @@ fwoop send report.pdf Photos      # files and folders
 fwoop send --wait report.pdf      # if the other computer is asleep, send it when it's back
 fwoop waiting                     # what's still waiting, and how to cancel it
 fwoop paste                       # what's on the other computer's clipboard, into this folder
+fwoop paste --text | wc -w        # only text, and it fails if there isn't any
+fwoop peek                        # what's there, and how big, without fetching any files
 echo "hello" | fwoop send --text  # typed or piped text, as a file
 fwoop peers --check               # who's reachable, and where
 fwoop address macbook NAME        # where to find it on other networks

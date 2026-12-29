@@ -188,6 +188,7 @@ pub fn run(home: Home, attached: bool) -> Result<()> {
         let app = app.clone();
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines().map_while(|l| l.ok()) {
+                let line = without_mark(&line);
                 if let Ok(c) = serde_json::from_str::<Clip>(&line) {
                     if let Some(tx) = app.waiting.lock().unwrap().remove(&c.id) {
                         let _ = tx.send(c);
@@ -293,7 +294,7 @@ fn answer(c: &mut (impl Conn + ?Sized), first: Msg, home: &Home, (from, key): (&
             Msg::Ping { .. } => wire::send(c, &Msg::Pong { name: home.name()?, v: VERSION, host: crate::config::host() }),
             Msg::Push { .. } => {
                 let mut arrival = Arrival { app, from, transfer: String::new(), now: None, last: Instant::now() };
-                let to = Target { home, dest: &home.inbox()?, replace: home.settings()?.replace, expect: None };
+                let to = Target { home, dest: &home.inbox()?, replace: home.settings()?.replace, expect: None, text: false };
                 let got = receive(c, &to, &mut |p| arrival.hear(p));
                 arrival.end(&got);
                 let got = got?;
@@ -339,6 +340,11 @@ fn answer(c: &mut (impl Conn + ?Sized), first: Msg, home: &Home, (from, key): (&
     refuse(c, &result);
     c.flush()?;
     result
+}
+
+/// Windows programs often start what they pipe with an invisible mark that says which encoding it's in.
+pub fn without_mark(s: &str) -> &str {
+    s.strip_prefix('\u{feff}').unwrap_or(s)
 }
 
 /// Tells the other computer what went wrong here. Not when it's the connection, which should just end: after an

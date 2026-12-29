@@ -76,7 +76,9 @@ Run all of these after changing `core/`, and check that GitHub's Mac and Windows
   again could add something twice. Text for the other clipboard never waits, because by then it could replace something
   else. A computer that wakes says hello to the others, so nobody has to keep asking. Written notes always come back if they
   can't go or are cancelled.
-- **Copying sends nothing.** Content leaves a computer only when someone sends it or pastes it elsewhere.
+- **Copying sends nothing.** Content leaves a computer only when someone sends it, or pastes it or peeks at it elsewhere.
+- **`fwoop paste` prints exactly the text**, with nothing added, because it may be piped somewhere. Only in a terminal does it end
+  with a newline. `fwoop peek` hangs up after the list, which always comes before any file.
 - **No accept dialogs between paired computers.** Pairing is the permission.
 - **Pairing always says what's happening.** The window stays open while it waits, shows success, failure or a
   code running out, and closes itself only after a success. Each result also gets a notification.

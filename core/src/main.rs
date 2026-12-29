@@ -15,9 +15,9 @@ use config::{Home, Peer};
 use lan::Route;
 use pair::Showing;
 use serde_json::json;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
-use receive::{receive, Target};
+use receive::{look, receive, Clip, Target};
 use send::{reach, Away, Retry};
 use wire::{Lost, Msg, Payload, VERSION};
 
@@ -32,6 +32,8 @@ const HELP: &str = "fwoop: send files, folders and text straight to your other c
   fwoop send --clipboard           send piped text to the other clipboard
   fwoop waiting [cancel ID|all]    list what's waiting for a computer that's away, or don't send it after all
   fwoop paste [FOLDER]             fetch what's on the other computer's clipboard
+  fwoop paste --text               print the text on it, or fail if it isn't text
+  fwoop peek                       show what's on it, without fetching any files
 
   fwoop peers [--check]            list paired computers, and whether they answer
   fwoop address NAME [ADDRESS|off] show or set where else to find a computer, besides this network
@@ -42,7 +44,7 @@ const HELP: &str = "fwoop: send files, folders and text straight to your other c
   fwoop version                    show which version this is
   fwoop serve                      keep running so other computers can reach this one
 
-Options for send and paste:
+Options for send, paste and peek:
   --to NAME, --from NAME           which computer (not needed when only one is paired)
   --wait                           if it can't be reached, send it once it's back
   --json                           machine-readable output
@@ -95,6 +97,7 @@ fn human(bytes: u64) -> String {
         b if b >= 1_000_000_000 => format!("{:.1} GB", b as f64 / 1e9),
         b if b >= 1_000_000 => format!("{:.1} MB", b as f64 / 1e6),
         b if b >= 1_000 => format!("{} KB", b / 1000),
+        1 => "1 byte".into(),
         b => format!("{b} bytes"),
     }
 }
@@ -115,6 +118,7 @@ fn note_name(text: &str) -> String {
 fn stdin_text() -> Result<String> {
     let mut s = String::new();
     std::io::stdin().read_to_string(&mut s)?;
+    let s = serve::without_mark(&s).to_string();
     if s.is_empty() {
         bail!("no text to send");
     }
@@ -222,8 +226,13 @@ fn waiting(home: &Home, a: &Args) -> Result<()> {
 
 fn paste(home: &Home, a: &Args) -> Result<()> {
     let peer = home.pick(a.to.as_deref())?;
-    let dest = a.words.get(1).map(PathBuf::from).unwrap_or(std::env::current_dir()?);
-    if !dest.is_dir() {
+    let dest = match a.words.get(1) {
+        Some(_) if a.text => bail!("--text prints the text, so it doesn't take a folder"),
+        Some(folder) => PathBuf::from(folder),
+        None if a.text => PathBuf::new(), // Nothing gets saved.
+        None => std::env::current_dir()?,
+    };
+    if !a.text && !dest.is_dir() {
         bail!("{} isn't a folder", dest.display());
     }
     let (replace, mut retry) = (home.settings()?.replace, Retry::new(teller(a.json)));
@@ -234,7 +243,7 @@ fn paste(home: &Home, a: &Args) -> Result<()> {
             Err(e) => return Err(retry.gave_up(e, &peer.name, "")),
         };
         let expect = (!retry.id.is_empty()).then(|| retry.id.clone());
-        let to = Target { home, dest: &dest, replace, expect: expect.as_deref() };
+        let to = Target { home, dest: &dest, replace, expect: expect.as_deref(), text: a.text };
         let got = wire::send(&mut c, &Msg::Pull { v: VERSION, again: expect.clone() })
             .and_then(|_| wire::flush(&mut c))
             .and_then(|_| receive(&mut c, &to, &mut |p| retry.hear(p)));
@@ -249,8 +258,13 @@ fn paste(home: &Home, a: &Args) -> Result<()> {
         serve::emit(json!({"event": "pasted", "from": peer.name, "via": route.via, "at": route.at, "paths": got.paths,
             "text": got.text, "bytes": got.bytes, "reused": got.reused, "already": got.already, "replaced": got.replaced}));
     } else if let Some(t) = got.text {
-        print!("{t}");
-        std::io::stdout().flush()?;
+        // Exactly the text, for whatever it's piped to. In a terminal, the prompt that follows needs its own line.
+        let mut out = std::io::stdout().lock();
+        out.write_all(t.as_bytes())?;
+        if out.is_terminal() && !t.ends_with('\n') {
+            out.write_all(b"\n")?;
+        }
+        out.flush()?;
     } else {
         println!("Pasted from {} at {}: {} file(s), {}", peer.name, route.at, got.files, human(got.bytes));
         for p in got.paths {
@@ -258,6 +272,79 @@ fn paste(home: &Home, a: &Args) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Shows what `paste` would get. The list always comes before any file, so it stops there.
+fn peek(home: &Home, a: &Args) -> Result<()> {
+    if a.words.len() > 1 || a.text {
+        bail!("peek only shows what's there; try `fwoop paste`");
+    }
+    let peer = home.pick(a.to.as_deref())?;
+    let (mut c, route) = reach(home, &peer)?;
+    let clip = wire::send(&mut c, &Msg::Pull { v: VERSION, again: None })
+        .and_then(|_| wire::flush(&mut c))
+        .and_then(|_| look(&mut c))
+        .map_err(|e| anyhow!("{}: {e:#}", peer.name))?;
+    let mut said = json!({"event": "clipboard", "from": peer.name, "via": route.via, "at": route.at});
+    let mut out = vec![];
+    match clip {
+        Clip::Text(t) => {
+            let (characters, lines) = (t.chars().count(), t.lines().count());
+            out.push(format!("Text: {}, {}, {}", count(characters, "character"), count(lines, "line"), human(t.len() as u64)));
+            out.extend(t.lines().take(10).map(|l| format!("  {}", plain(l, 100))));
+            if lines > 10 {
+                out.push(format!("  … and {}", count(lines - 10, "more line")));
+            }
+            said["kind"] = "text".into();
+            said["characters"] = characters.into();
+            said["lines"] = lines.into();
+            said["bytes"] = t.len().into();
+            said["text"] = t.into();
+        }
+        Clip::Files(all) => {
+            // Everything in a folder counts towards the folder, which is listed first.
+            let mut tops: Vec<(&str, bool, usize, u64, Option<u64>)> = vec![];
+            for i in &all {
+                let (top, size) = (i.path.split('/').next().unwrap_or(""), i.size.unwrap_or(0));
+                match tops.last_mut().filter(|t| t.0 == top) {
+                    Some(t) => (t.2, t.3) = (t.2 + i.size.is_some() as usize, t.3.saturating_add(size)),
+                    None => tops.push((top, i.size.is_none(), i.size.is_some() as usize, size, i.mtime)),
+                }
+            }
+            let (files, bytes) = (tops.iter().map(|t| t.2).sum::<usize>(), tops.iter().fold(0u64, |sum, t| sum.saturating_add(t.3)));
+            out.push(format!("{}, {}", count(files, "file"), human(bytes)));
+            for (name, folder, files, bytes, _) in tops.iter().take(20) {
+                let inside = if *folder { format!("/  {},", count(*files, "file")) } else { " ".into() };
+                out.push(format!("  {}{inside} {}", plain(name, 100), human(*bytes)));
+            }
+            if tops.len() > 20 {
+                out.push(format!("  … and {} more", tops.len() - 20));
+            }
+            said["kind"] = "files".into();
+            said["files"] = files.into();
+            said["bytes"] = bytes.into();
+            said["items"] = tops.iter().map(|(name, folder, files, bytes, changed)| json!({"name": name, "folder": folder, "files": files, "bytes": bytes, "modified": changed})).collect();
+        }
+    }
+    if a.json {
+        serve::emit(said);
+    } else {
+        println!("{}", out.join("\n"));
+    }
+    Ok(())
+}
+
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// One line that's safe to show in a terminal, where hidden codes in copied text could do things.
+fn plain(s: &str, most: usize) -> String {
+    let mut out: String = s.chars().take(most).map(|c| if c == '\t' { ' ' } else if c.is_control() { '\u{fffd}' } else { c }).collect();
+    if s.chars().nth(most).is_some() {
+        out.push('…');
+    }
+    out
 }
 
 fn peers(home: &Home, a: &Args) -> Result<()> {
@@ -350,6 +437,7 @@ fn run() -> Result<()> {
         }
         Some("send") => send(&home, &a),
         Some("paste") => paste(&home, &a),
+        Some("peek") => peek(&home, &a),
         Some("waiting") => waiting(&home, &a),
         Some("peers") => peers(&home, &a),
         Some("address") => {

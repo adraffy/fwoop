@@ -24,7 +24,11 @@ pub struct Target<'a> {
     pub replace: bool,
     /// After a dropped connection, the transfer to carry on with. Anything else is refused.
     pub expect: Option<&'a str>,
+    /// Only text will do. Anything else is refused before any of it is saved.
+    pub text: bool,
 }
+
+const NOT_TEXT: &str = "the clipboard there has files or a picture, not text";
 
 #[derive(Default, Debug)]
 pub struct Received {
@@ -90,6 +94,7 @@ pub fn receive(c: &mut (impl Conn + ?Sized), to: &Target, progress: &mut dyn FnM
         got: Received::default(),
     };
     let arrived = match next(c) {
+        Ok(Msg::List { .. }) if to.text => Err(anyhow!(NOT_TEXT)),
         Ok(Msg::List { id, items, more }) => r.with_list(c, id, items, more, progress),
         Ok(first) => r.without_list(c, first, progress),
         Err(e) => Err(e),
@@ -101,6 +106,50 @@ pub fn receive(c: &mut (impl Conn + ?Sized), to: &Target, progress: &mut dyn FnM
         return Err(e);
     }
     r.finish(c)
+}
+
+/// What the other computer would send.
+pub enum Clip {
+    Text(String),
+    Files(Vec<Item>),
+}
+
+/// Reads what's on offer, up to where files would start to arrive. Hanging up then is all it takes to say no.
+pub fn look(c: &mut (impl Conn + ?Sized)) -> Result<Clip> {
+    match next(c)? {
+        Msg::Text { size } => read_text(c, size).map(Clip::Text),
+        Msg::List { items, more, .. } => {
+            let items = read_list(c, items, more)?;
+            items.iter().try_for_each(|i| parts_of(&i.path).map(|_| ()))?;
+            Ok(Clip::Files(items))
+        }
+        Msg::Dir { .. } | Msg::File { .. } => bail!("the copy of Fwoop there is too old to say what it has"),
+        other => bail!("unexpected message: {other:?}"),
+    }
+}
+
+fn read_text(c: &mut (impl Conn + ?Sized), size: u64) -> Result<String> {
+    if size > MAX_TEXT {
+        bail!("that's too much text for a clipboard");
+    }
+    let mut b = vec![0u8; size as usize];
+    net(c.read_exact(&mut b), DROPPED)?;
+    Ok(String::from_utf8(b)?)
+}
+
+fn read_list(c: &mut (impl Conn + ?Sized), mut items: Vec<Item>, mut more: bool) -> Result<Vec<Item>> {
+    let length = |items: &[Item]| items.iter().map(|i| i.path.len()).sum::<usize>();
+    let mut names = length(&items);
+    while more {
+        let Msg::List { items: rest, more: m, .. } = next(c)? else { bail!("unexpected message") };
+        names += length(&rest);
+        items.extend(rest);
+        more = m;
+        if items.len() > MAX_ITEMS || names > MAX_NAMES {
+            bail!("too many files at once");
+        }
+    }
+    Ok(items)
 }
 
 fn parts_of(path: &str) -> Result<Vec<String>> {
@@ -183,6 +232,7 @@ impl Receiving<'_> {
         let mut m = first;
         loop {
             match m {
+                Msg::Dir { .. } | Msg::File { .. } if self.to.text => bail!(NOT_TEXT),
                 Msg::Dir { path, total } => {
                     self.total = total.unwrap_or(self.total);
                     let item = Item { path, size: None, exec: false, mtime: None };
@@ -193,14 +243,7 @@ impl Receiving<'_> {
                     let n = self.add(Item { path, size: Some(size), exec, mtime })?;
                     self.fill(c, n, 0, progress)?;
                 }
-                Msg::Text { size } => {
-                    if size > MAX_TEXT {
-                        bail!("that's too much text for a clipboard");
-                    }
-                    let mut b = vec![0u8; size as usize];
-                    net(c.read_exact(&mut b), DROPPED)?;
-                    self.got.text = Some(String::from_utf8(b)?);
-                }
+                Msg::Text { size } => self.got.text = Some(read_text(c, size)?),
                 Msg::End { files, bytes } => return self.check(files, bytes),
                 other => bail!("unexpected message: {other:?}"),
             }
@@ -229,21 +272,11 @@ impl Receiving<'_> {
         &mut self,
         c: &mut (impl Conn + ?Sized),
         id: String,
-        mut items: Vec<Item>,
-        mut more: bool,
+        items: Vec<Item>,
+        more: bool,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<()> {
-        let length = |items: &[Item]| items.iter().map(|i| i.path.len()).sum::<usize>();
-        let mut names = length(&items);
-        while more {
-            let Msg::List { items: rest, more: m, .. } = next(c)? else { bail!("unexpected message") };
-            names += length(&rest);
-            items.extend(rest);
-            more = m;
-            if items.len() > MAX_ITEMS || names > MAX_NAMES {
-                bail!("too many files at once");
-            }
-        }
+        let items = read_list(c, items, more)?;
         if !is_id(&id) {
             bail!("unexpected message");
         }
@@ -563,7 +596,7 @@ mod tests {
             let mut heard = vec![];
             std::thread::scope(|s| {
                 let t = s.spawn(move || script(&mut there));
-                let to = Target { home: &self.home, dest: &self.dest, replace, expect: None };
+                let to = Target { home: &self.home, dest: &self.dest, replace, expect: None, text: false };
                 let got = receive(&mut here, &to, &mut |p| {
                     if !p.checking {
                         heard.push((p.bytes, p.total, p.name.to_string()))

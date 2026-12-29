@@ -219,7 +219,27 @@ try:
         r = a.json("paste", here); check("pasting it again doesn't add a second copy", r["already"] == 1 and [p.name for p in here.iterdir()] == ["Trip"], str(r)[:160])
         b.clip = {"text": "héllo"}
         check("copy there, paste here: text", a.json("paste", here).get("text") == "héllo")
-        b.clip = {}
+        there = lambda: sorted(p.name for p in here.rglob("*")); was = there(); r = a.run("paste", "--text", cwd=here)
+        check("paste --text prints exactly the text", (r.returncode, r.stdout, r.stderr) == (0, "héllo", ""), str(r)[-200:])
+        if not WINDOWS:
+            import pty
+            def shown(text): # What a terminal gets.
+                b.clip = {"text": text}; me, it = pty.openpty(); p = subprocess.run([BIN, "paste"], env=a.env, stdout=it, cwd=here, timeout=60)
+                out = os.read(me, 1000).decode(); os.close(it); os.close(me); return out
+            seen = [shown("no newline"), shown("a newline\n")]; check("in a terminal, it ends with a newline", seen == ["no newline\r\n", "a newline\r\n"], str(seen))
+        b.clip = {"files": [str(src / "Trip"), str(src / "one.txt")]}; r = a.run("paste", "--text", cwd=here)
+        check("paste --text refuses files, and saves nothing", r.returncode == 1 and r.stdout == "" and "not text" in r.stderr and there() == was, str(r)[-200:])
+        r = a.run("paste", "--text", here); check("and doesn't take a folder", r.returncode == 1 and "folder" in r.stderr, r.stderr)
+        r = a.run("peek", cwd=here); says = r.stdout.splitlines(); n = sum(f.is_file() for f in (here / "Trip").rglob("*"))
+        check("peek lists files and folders, and fetches nothing", r.returncode == 0 and len(says) == 3 and says[0].startswith(f"{n + 1} files, ") and says[1].startswith(f"  Trip/  {n} files, ") and says[2].startswith("  one.txt  ") and there() == was, r.stdout + r.stderr)
+        r = a.json("peek"); check("and says the same in JSON", [r["kind"], r["files"]] + [(i["name"], i["folder"], i["files"]) for i in r["items"]] == ["files", n + 1, ("Trip", True, n), ("one.txt", False, 1)] and r["bytes"] == sum(i["bytes"] for i in r["items"]), str(r)[:300])
+        b.clip = {"text": "héllo\x1b[31m\n" + "x" * 150 + "\n" * 20 + "end"}; r = a.run("peek"); says = r.stdout.splitlines()
+        check("peek shows how text starts, without its hidden codes", says[0] == "Text: 184 characters, 22 lines, 185 bytes" and says[1] == "  héllo\ufffd[31m" and says[2] == "  " + "x" * 100 + "…" and says[-1] == "  … and 12 more lines" and "\x1b" not in r.stdout, r.stdout + r.stderr)
+        check("and all of it in JSON", a.json("peek")["text"] == b.clip["text"])
+        check("a paste still works after a peek", a.json("paste", here).get("text") == b.clip["text"])
+        a.json("send", "--clipboard", input="\ufeffmarked"); check("a mark that Windows adds to piped text is left out", wait(lambda: any(e.get("text") == "marked" for e in b.events)))
+        b.clip = {}; r = a.run("peek"); check("peek says when the clipboard is empty", r.returncode == 1 and r.stdout == "" and "empty" in r.stderr, r.stderr)
+        r = a.run("paste", "--text", cwd=here); check("nor accepts an empty clipboard", r.returncode == 1 and r.stdout == "" and "empty" in r.stderr, str(r)[-200:])
         r = a.json("paste", here); check("an empty clipboard says so", r["event"] == "error" and "empty" in r["message"], r["message"])
 
         known = json.loads((a.home / "peers.json").read_text())[0]
