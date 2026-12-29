@@ -293,7 +293,7 @@ pub fn is_junk(name: &str) -> bool {
 fn named(paths: &[PathBuf]) -> Result<Vec<(PathBuf, String)>> {
     let mut used = HashSet::new();
     let one = |path: &PathBuf| {
-        let full = fs::canonicalize(path).with_context(|| format!("can't open {}", path.display()))?;
+        let full = crate::config::full_path(path).with_context(|| format!("can't open {}", path.display()))?;
         let name = full.file_name().and_then(|n| n.to_str()).ok_or_else(|| anyhow!("can't send {}", path.display()))?;
         let name = land::numbered(name).find(|n| used.insert(n.to_lowercase())).unwrap();
         Ok((full, name))

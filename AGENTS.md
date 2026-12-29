@@ -27,7 +27,8 @@ for how people use it.
   - `MenuIcon.swift`: draws the menu bar icon in code: not paired, paired, moving and problem
   - `mac/Icon/`: the app icon, and the README's pictures of the menu bar icon and of how Fwoop works (`Tour.swift`).
     Run `mac/Icon/make.sh` after changing `AppIcon.svg`, `MenuIcon.swift`, or how the menu, tiles or note window look.
-- `tests/`: end-to-end tests.
+- `tests/`: end-to-end tests. `run.py` works on a Mac and on Windows.
+- `.github/workflows/tests.yml`: runs everything on a Mac and the core on Windows after each push that changes code.
 
 ## Build and test
 ```sh
@@ -39,7 +40,7 @@ tests/app.sh                     # the Mac app's code against the real core
 tests/app.sh some/folder         # also saves pictures of its windows
 (cd core && cargo check --target x86_64-pc-windows-gnu)   # keep Windows compiling
 ```
-Run all of these after changing `core/`. Everything works with Apple's command line tools; Xcode isn't needed.
+Run all of these after changing `core/`, and check that GitHub's Mac and Windows runs pass too. Everything works with Apple's command line tools; Xcode isn't needed.
 
 ## Versions and releases
 - `version` in `core/Cargo.toml` is the only version number, for every platform. `mac/build.sh` puts it in the app, and
@@ -138,13 +139,16 @@ Run all of these after changing `core/`. Everything works with Apple's command l
   real open menu: a menu drawn in code shows pictures that people never see.
 - In Swift, return to the main thread with `onMain`. `DispatchQueue.main` stalls while a dialog is open.
 - `Core.run` puts `--json` first, because everything after `--` is a file name.
+- On Windows, use `config::full_path`, not `canonicalize`: its `\\?\` paths don't open in many programs. A file's date only
+  changes if it's opened with permission for that, a dot doesn't hide a folder, and `HOME` can't be trusted.
 - `core/.cargo/config.toml` turns on hardware encryption for ARM. Without it, LAN transfers are several times slower.
 
 ## Not done yet
 - Pairing and connecting have worked between two real Macs on one Wi-Fi network. Hotkeys, the drop zone and
   pasting into Finder are untested by hand.
 - Connecting by address has only been tested between copies on one Mac, not over Tailscale or a forwarded port.
-- No Windows app. The core compiles for Windows but has never run there.
+- No Windows app. The core passes its tests on Windows at GitHub, but nobody has used it on a real PC, where the
+  firewall asks before letting it receive. It also expects Downloads to be in its usual place.
 - No waiting for sleeping computers, and no picker for 3 or more.
 - No direct Mac-to-Mac Wi-Fi, for networks that keep devices apart.
 - No independent security review.

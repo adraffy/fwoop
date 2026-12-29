@@ -83,10 +83,23 @@ pub fn now() -> u64 {
 }
 
 fn user_home() -> Result<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    // On Windows, HOME is only set by tools from elsewhere, and may not be a Windows path.
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .ok_or_else(|| anyhow!("can't find your home folder"))
+}
+
+/// The full path, after following any links. Windows puts `\\?\` in front, which many of its own programs can't open.
+pub fn full_path(p: &Path) -> std::io::Result<PathBuf> {
+    let full = fs::canonicalize(p)?;
+    if !cfg!(windows) {
+        return Ok(full);
+    }
+    Ok(match full.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(s) if s.starts_with(r"UNC\") => PathBuf::from(format!(r"\{}", &s[3..])),
+        Some(s) if s.as_bytes().get(1) == Some(&b':') => PathBuf::from(s),
+        _ => full,
+    })
 }
 
 /// Writes a private file in one step, so a crash never leaves half a file behind.
@@ -202,7 +215,7 @@ impl Home {
     }
 
     pub fn set_inbox(&self, dir: &Path) -> Result<PathBuf> {
-        let full = fs::canonicalize(dir).with_context(|| format!("can't use {}", dir.display()))?;
+        let full = full_path(dir).with_context(|| format!("can't use {}", dir.display()))?;
         writable(&full).with_context(|| format!("can't save to {}", full.display()))?;
         let mut s = self.settings()?;
         s.inbox = Some(full.clone());

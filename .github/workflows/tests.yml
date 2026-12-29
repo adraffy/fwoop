@@ -1,0 +1,60 @@
+# Runs the tests on a Mac and on Windows whenever something they cover changes.
+name: Tests
+on:
+  push:
+    paths: ["core/**", "mac/**", "tests/**", ".github/workflows/tests.yml"]
+  pull_request:
+    paths: ["core/**", "mac/**", "tests/**", ".github/workflows/tests.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            core/target
+          key: mac-${{ hashFiles('core/Cargo.lock') }}
+      - name: Build the core and the app
+        run: mac/build.sh
+      - name: Unit tests
+        run: cargo test --release
+        working-directory: core
+      - name: End-to-end tests
+        if: ${{ !cancelled() }}
+        run: tests/run.py
+      - name: App tests
+        if: ${{ !cancelled() }}
+        run: tests/app.sh
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            core/target
+          key: windows-${{ hashFiles('core/Cargo.lock') }}
+      - name: Build the core
+        run: cargo build --release
+        working-directory: core
+      - name: Unit tests
+        run: cargo test --release
+        working-directory: core
+      - name: End-to-end tests
+        if: ${{ !cancelled() }}
+        run: python tests/run.py

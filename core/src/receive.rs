@@ -122,7 +122,7 @@ fn inside(base: &Path, parts: &[String]) -> Option<(PathBuf, Metadata)> {
 }
 
 /// Whether a file here can stand in for one that's coming. Not if reading it means downloading it from iCloud
-/// first, or if it's locked, because its copy would be too.
+/// or OneDrive first, or if it's locked, because its copy would be too.
 fn usable(m: &Metadata, size: u64) -> bool {
     #[cfg(target_os = "macos")]
     const DATALESS: u32 = 0x4000_0000;
@@ -131,6 +131,14 @@ fn usable(m: &Metadata, size: u64) -> bool {
     #[cfg(target_os = "macos")]
     if std::os::macos::fs::MetadataExt::st_flags(m) & (DATALESS | LOCKED) != 0 {
         return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::*;
+        const NOT_HERE: u32 = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_OFFLINE;
+        if std::os::windows::fs::MetadataExt::file_attributes(m) & (NOT_HERE | FILE_ATTRIBUTE_READONLY) != 0 {
+            return false;
+        }
     }
     m.is_file() && m.len() == size
 }
@@ -147,7 +155,12 @@ fn set_time(f: &File, mtime: Option<u64>) {
 
 /// Gives a file that didn't need sending the date and permission it has on the other side.
 fn dress(p: &Path, item: &Item) {
-    let Ok(f) = File::open(p) else { return };
+    // Unlike elsewhere, Windows only changes a date if asked for that when opening the file.
+    #[cfg(windows)]
+    let f = std::os::windows::fs::OpenOptionsExt::access_mode(&mut File::options(), windows_sys::Win32::Storage::FileSystem::FILE_WRITE_ATTRIBUTES).open(p);
+    #[cfg(not(windows))]
+    let f = File::open(p);
+    let Ok(f) = f else { return };
     set_time(&f, item.mtime);
     #[cfg(unix)]
     if f.metadata().is_ok_and(|m| land::runnable(&m) != item.exec) {

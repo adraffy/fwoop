@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""Runs separate Fwoop computers on this Mac and checks finding, addresses, transfers and security.
+"""Runs separate Fwoop computers on this one, a Mac or a Windows PC, and checks finding, addresses, transfers and security.
 Everything lives in a temporary folder, so your own Fwoop, its settings and your files aren't touched.
 
 Runs every part at once, then the speed check alone so its numbers are fair.
 Usage: run.py [pair|lan|address|many|speed]"""
-import hashlib, json, os, pathlib, re, select, shutil, socket, subprocess, sys, tempfile, threading, time
+import hashlib, json, os, pathlib, queue, re, shutil, socket, subprocess, sys, tempfile, threading, time
 
-BIN = str(pathlib.Path(__file__).resolve().parent.parent / "core/target/release/fwoop")
+WINDOWS = os.name == "nt"
+if WINDOWS and not sys.flags.utf8_mode: # Everything Fwoop reads and prints is UTF-8.
+    sys.exit(subprocess.run([sys.executable, "-X", "utf8", __file__, *sys.argv[1:]]).returncode)
+BIN = str(pathlib.Path(__file__).resolve().parent.parent / "core/target/release" / ("fwoop.exe" if WINDOWS else "fwoop"))
 PARTS = ["pair", "lan", "address", "many"]
 if len(sys.argv) < 2:
-    runs = [subprocess.Popen([sys.executable, __file__, p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for p in PARTS]
+    runs = [subprocess.Popen([sys.executable, "-X", "utf8", __file__, p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for p in PARTS]
     bad = 0
-    for r in runs: print(r.communicate(timeout=120)[0], end=""); bad |= r.returncode
+    for r in runs: print(r.communicate(timeout=240)[0], end="", flush=True); bad |= r.returncode
     sys.exit(bad | subprocess.run([sys.executable, __file__, "speed"], timeout=120).returncode)
 PART = sys.argv[1]
-T = pathlib.Path(tempfile.mkdtemp(prefix="fwoop-", dir="/tmp"))
+T = pathlib.Path(tempfile.mkdtemp(prefix="fwoop-", dir=None if WINDOWS else "/tmp"))
+if WINDOWS: T = T.resolve() # Not a short name like RUNNER~1.
 procs, failed = [], []
 FIND = None
 
@@ -67,6 +71,14 @@ def wait(f, t=5):
         time.sleep(0.05)
     return False
 
+def no_writing(p, on):
+    """Makes a folder refuse new files, or lets it have them again."""
+    if WINDOWS: subprocess.run(["icacls", str(p), *(["/deny", "*S-1-1-0:(W)"] if on else ["/remove:d", "*S-1-1-0"])], check=True, capture_output=True)
+    else: p.chmod(0o500 if on else 0o700)
+
+def hidden_by_system(p):
+    return not WINDOWS or bool(p.stat().st_file_attributes & 2)
+
 def tree(p):
     return {str(f.relative_to(p)): (hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else "dir")
             for f in sorted(p.rglob("*"))}
@@ -95,7 +107,8 @@ try:
         toml = (pathlib.Path(BIN).parents[2] / "Cargo.toml").read_text(); v = re.search(r'^version = "(.*)"', toml, re.M)[1]
         check("it says its version", ask("version") == ask("--version") == f"fwoop {v}\n", ask("version").strip())
         check("asking for help or the version leaves nothing behind", "fwoop pair" in ask("help") and not lone.exists())
-        check("keys are private files", oct((a.home / "identity.json").stat().st_mode & 0o777) == "0o600" and oct(a.home.stat().st_mode & 0o777) == "0o700")
+        if not WINDOWS: # There, your home folder is what keeps others out.
+            check("keys are private files", oct((a.home / "identity.json").stat().st_mode & 0o777) == "0o600" and oct(a.home.stat().st_mode & 0o777) == "0o700")
 
     if PART in ("lan", "many"):
         a.serve()
@@ -107,10 +120,10 @@ try:
         nobody = subprocess.Popen([BIN, "pair", "--json", "00000-00000"], env={**stranger.env, "FWOOP_FIND_PORT": str(free_port())}, stdout=subprocess.PIPE, text=True)
         quick, e = show(stranger, FWOOP_CODE_SECONDS="1")
         check("a code that runs out says so", e["seconds"] == 1 and "ran out" in json.loads(quick.stdout.readline())["message"])
-        p, e = show(a); own, e2 = show(b)
+        p, e = show(a); own, e2 = show(b); heard = queue.Queue(); threading.Thread(target=lambda: [heard.put(l) for l in own.stdout], daemon=True).start()
         b.json("pair", "00000-00000")
         check("the computer showing a code hears about a wrong one", json.loads(p.stdout.readline()) == {"event": "wrong_code", "left": 4})
-        check("entering a code leaves your own code alone", own.poll() is None and not select.select([own.stdout], [], [], 0)[0])
+        check("entering a code leaves your own code alone", own.poll() is None and heard.empty())
         r = b.json("pair", e["code"])
         check("pairs while both show a code and both apps are open", r == {"event": "paired", "name": "mini"} and json.loads(p.stdout.readline()) == {"event": "paired", "name": "book"}, str(r))
         hears = lambda c, name: wait(lambda: {"event": "peers", "added": name} in c.events)
@@ -129,16 +142,18 @@ try:
         # A computer that answers but can't be connected to, as behind a firewall.
         shut = free_port(); lonely = free_port()
         def answer():
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1); s.bind(("", lonely))
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR if WINDOWS else socket.SO_REUSEPORT, 1); s.bind(("", lonely))
             s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton("239.255.77.83") + socket.inet_aton("127.0.0.1"))
             while True:
-                m, who = s.recvfrom(64); s.sendto(m[:5] + b"p" + m[6:22] + shut.to_bytes(2, "big"), who)
+                try: m, who = s.recvfrom(64)
+                except ConnectionResetError: continue # How Windows says an earlier answer wasn't wanted.
+                s.sendto(m[:5] + b"p" + m[6:22] + shut.to_bytes(2, "big"), who)
         threading.Thread(target=answer, daemon=True).start()
-        blocked = subprocess.Popen(["sandbox-exec", "-p", '(version 1)(allow default)(deny network-outbound (remote udp "*:*"))', BIN, "pair", "--json", "00000-00000"],
+        blocked = None if WINDOWS else subprocess.Popen(["sandbox-exec", "-p", '(version 1)(allow default)(deny network-outbound (remote udp "*:*"))', BIN, "pair", "--json", "00000-00000"],
                                    env=stranger.env, stdout=subprocess.PIPE, text=True)
         r = stranger.json("pair", "00000-00000", env={"FWOOP_FIND_PORT": str(lonely)})
         check("a firewall isn't mistaken for a wrong code", "couldn't connect" in r["message"], r["message"])
-        r = json.loads(blocked.communicate(timeout=20)[0]); check("says when macOS blocks the local network", "Local Network" in r["message"], r["message"])
+        if blocked: r = json.loads(blocked.communicate(timeout=20)[0]); check("says when macOS blocks the local network", "Local Network" in r["message"], r["message"])
         r = json.loads(nobody.communicate(timeout=20)[0]); # macOS may be blocking whatever started this test, in which case saying so is the right answer.
         def allowed():
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -149,11 +164,11 @@ try:
         check("failed attempts save nothing", stranger.json("peers")["peers"] == [])
 
         # Where received files go. HOME points into this test's folder, so your real Downloads is safe.
-        me = T / "me"; me.mkdir(); env = {k: v for k, v in os.environ.items() if k != "FWOOP_HOME"} | {"HOME": str(me)}
+        me = T / "me"; me.mkdir(); env = {k: v for k, v in os.environ.items() if k != "FWOOP_HOME"} | {"USERPROFILE" if WINDOWS else "HOME": str(me)}
         folder = lambda *a: subprocess.run([BIN, "folder", *a], env=env, capture_output=True, text=True).stdout.strip()
         check("files go to Downloads unless you choose", folder() == folder("--check") == str(me / "Downloads"))
-        (me / "Downloads").chmod(0o500)
-        check("falls back if Downloads is off limits", folder("--check") == str(me / "Fwoop")); (me / "Downloads").chmod(0o700)
+        no_writing(me / "Downloads", True)
+        check("falls back if Downloads is off limits", folder("--check") == str(me / "Fwoop")); no_writing(me / "Downloads", False)
         check("checking a folder leaves nothing in it", tree(me / "Downloads") == {} and tree(me / "Fwoop") == {})
         new = T / "My Files"; new.mkdir(); (T / "one.txt").write_text("first")
         r = b.json("folder", new); a.json("send", T / "one.txt")
@@ -189,7 +204,7 @@ try:
         check("a replaced folder goes to the Trash whole", tree(b.inbox / "Trip").keys() == {"only.txt"} and tree(b.trash / "Trip") == want)
         (T / "v3").mkdir(); (T / "v3/Trip").write_text("a file"); a.json("send", T / "v3/Trip")
         check("a file never replaces a folder", tree(b.inbox / "Trip").keys() == {"only.txt"} and got("Trip 2") == "a file")
-        b.trash.chmod(0o500); one.write_text("last"); a.json("send", one); b.trash.chmod(0o700)
+        no_writing(b.trash, True); one.write_text("last"); a.json("send", one); no_writing(b.trash, False)
         check("if the Trash isn't available, both are kept", (got("one.txt"), got("one 3.txt")) == ("newest", "last"))
         r = a.json("send", "--text", input="Shopping: milk/eggs\nmore")
         check("a note becomes a named file", (b.inbox / "Shopping milk eggs.txt").read_text() == "Shopping: milk/eggs\nmore", str(r.get("names")))
@@ -275,7 +290,7 @@ try:
 
         film.write_bytes(os.urandom(size)); b.run("replace", "off"); cut.update(times=1, stall=True); through()
         p = subprocess.Popen([BIN, "send", str(film), "--json"], env=a.env, stdout=subprocess.PIPE, text=True); procs.append(p)
-        wait(lambda: any(f.stat().st_size > 15_000_000 for f in b.inbox.glob(".fwoop-*/files/*")), 10); b.p.kill(); b.p.wait(5)
+        wait(lambda: any(f.stat().st_size > 15_000_000 for f in b.inbox.glob(".fwoop-*/files/*")), 10); b.p.kill(); b.p.wait(5); check("what's arriving is hidden", hidden() and all(map(hidden_by_system, hidden())))
         r = json.loads(p.communicate(timeout=30)[0].splitlines()[-1])
         check("if the other computer goes away, it says how to carry on", r["event"] == "error" and "carry on" in r["message"] and len(hidden()) == 1 and not (b.inbox / "film 2.mov").exists(), r.get("message"))
         cut.update(times=0, stall=False); b.events.clear(); b.serve(); time.sleep(0.2); r = a.json("send", film)

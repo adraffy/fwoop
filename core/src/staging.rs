@@ -54,6 +54,17 @@ fn hold(dir: &Path) -> Option<File> {
     }
 }
 
+/// A dot in front hides a folder everywhere but on Windows. If this doesn't work, it's only untidy.
+fn hide(_dir: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let name: Vec<u16> = _dir.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: the name ends with a zero, and outlives the call.
+        unsafe { windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(name.as_ptr(), windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN) };
+    }
+}
+
 fn plain_len(p: &Path) -> Option<u64> {
     fs::symlink_metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len())
 }
@@ -99,6 +110,7 @@ impl Staging {
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
             b.create(&dir).and_then(|_| fs::create_dir(dir.join("files"))).with_context(|| format!("can't save to {}", dest.display()))?;
+            hide(&dir);
             let lock = hold(&dir).context("can't lock a new folder")?;
             if let Some(old) = &best {
                 // The earlier attempt hasn't noticed yet that its connection is gone. Work on a copy, and leave
