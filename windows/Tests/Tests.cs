@@ -272,7 +272,8 @@ namespace Fwoop
             Check("a file for one that's away waits, without a sound", Wait(30, () => toast.Last == "Waiting for MacBook") && Wait(5, () => Menu()[0] == "Waiting for MacBook: report é.txt") && sounds.Heard.Count == before, toast.Last + " " + Menu()[0]);
             app.Note.Open("MacBook"); app.Note.Draft = "keep me"; app.Note.Send();
             Wait(30, () => Menu().Count(m => m.StartsWith("Waiting")) == 2);
-            app.Fill(); ((ToolStripMenuItem)app.Menu.Items[1]).DropDownItems[0].PerformClick();
+            // By name, because a line about something being sent may be above it.
+            app.Fill(); Find(app.Menu.Items, "Waiting for MacBook: keep me").DropDownItems[0].PerformClick();
             Check("cancelling a note gives it back", Wait(10, () => app.Note.Draft == "keep me" && app.Note.Visible) && Wait(5, () => Menu().Count(m => m.StartsWith("Waiting")) == 1), app.Note.Draft);
             app.Note.Draft = ""; app.Note.Hide();
             app.Note.Open("MacBook"); app.Note.Draft = "for the clipboard"; app.Note.ToClipboard = true; app.Note.Send();
@@ -346,6 +347,8 @@ namespace Fwoop
             give(new[] { theirs });
             Win.Press((ushort)Keys.LWin, (ushort)Keys.Menu, (ushort)Keys.V);
             Check("the shortcut pastes files into that folder", Wait(20, () => File.Exists(Path.Combine(folder, "from there.txt"))), toast.Last);
+            // Then it selects them there. Dragging before that would take those along instead.
+            Wait(10, () => { app.Fill(); return Titles(app.Menu.Items)[0] == "Paste from"; }); Pause(0.5);
             Shoot("explorer");
 
             // The drop zone
@@ -366,7 +369,7 @@ namespace Fwoop
                     Shoot("drop");
                 }
                 mouse_event(4, 0, 0, 0, IntPtr.Zero);
-                Check("dropping it there sends it", Wait(15, () => File.Exists(Path.Combine(otherInbox, "drag me.txt"))), toast.Last);
+                Check("dropping it there sends it", Wait(15, () => File.Exists(Path.Combine(otherInbox, "drag me.txt"))), toast.Last + ": " + toast.Details.Last());
                 Check("and then the drop zone goes away", Wait(5, () => app.Zone.Showing.Count == 0));
             }
 
