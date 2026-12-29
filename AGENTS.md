@@ -29,6 +29,7 @@ for how people use it.
   - `AutoPaste.swift`: presses ⌘V after a paste arrives, when the Accessibility permission allows it
   - `MenuIcon.swift`: draws the menu bar icon in code: not paired, paired, moving and problem
   - `mac/Icon/`: the app icon, and the README's pictures of the menu bar icon and of how Fwoop works (`Tour.swift`).
+    `social.png` (`Social.swift`) is for shared links. GitHub only takes a new one by hand, under Settings > Social preview.
     Run `mac/Icon/make.sh` after changing `AppIcon.svg`, `MenuIcon.swift`, or how the menu, tiles or note window look.
 - `windows/`: C# and Windows Forms app for the area by the clock. It does the same as the Mac app, in Windows' words, so
   change both together. It uses .NET Framework 4.8, which is part of Windows 10 and 11, so there's nothing to install and
