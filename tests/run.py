@@ -291,17 +291,19 @@ try:
         keys = [bytes.fromhex(json.loads((x.home / "identity.json").read_text())["public"]) for x in (a, b)]
         check("an eavesdropper sees no content, names or keys", len(wire) > 3000 and not any(x in wire for x in [b"FIND-ME", b"marker-name", b"mini", b"book", *keys]), f"{len(wire)} bytes captured")
         big = src / "big.bin"; big.write_bytes(os.urandom(5_000_000)); (b.inbox / "big.bin").write_text("old"); before = tree(b.inbox), tree(b.trash); flip["on"] = True; through()
+        hidden = lambda d=b.inbox: list(d.glob(".fwoop-*"))
         unfinished = lambda: json.loads(p.read_text()) if (p := b.home / "unfinished.json").exists() else {}
         cut.update(times=99, after=1_000_000)
         r = a.json("send", big); gone = wait(lambda: any(e["event"] == "receiving_ended" and e["problem"] for e in b.events))
         check("the app hears that it didn't finish", gone, str(b.events[-1]))
-        check("if it keeps dropping, it says so and leaves nothing", r["event"] == "error" and (tree(b.inbox), tree(b.trash)) == before and unfinished() == {}, r.get("message"))
+        wait(lambda: not hidden()) # On a slow computer it can hear that early, while the last try is still being cleared away.
+        after = tree(b.inbox), tree(b.trash); changed = [k for x, y in zip(before, after) for k in {**x, **y} if x.get(k) != y.get(k)]
+        check("if it keeps dropping, it says so and leaves nothing", r["event"] == "error" and not changed and unfinished() == {}, f"{r.get('message')}, left: {changed} {unfinished()}")
         cut.update(times=0); flip["on"] = True; through(); r = a.json("send", big)
         check("a tampered part is thrown away, and sent again", not flip["on"] and r["event"] == "sent" and (b.inbox / "big.bin").read_bytes() == big.read_bytes() and tree(b.trash).keys() - before[1].keys() == {"big.bin"}, str(r)[:200])
 
         # Dropped connections.
         def events(kind): return [e for e in b.events if e["event"] == kind]
-        hidden = lambda d=b.inbox: list(d.glob(".fwoop-*"))
         def said(c, *args, **k): return [json.loads(l) for l in c.run(*args, "--json", **k).stdout.splitlines()]
         film = src / "film.mov"; film.write_bytes(os.urandom(60_000_000)); size = 60_000_000
         cut.update(times=2, after=20_000_000); through(); arrived = len(events("received")); out = said(a, "send", film); r = out[-1]
