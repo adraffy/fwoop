@@ -4,7 +4,7 @@ use crate::lan::{self, Route};
 use crate::receive::KEEP_FROM;
 use crate::secure::Secure;
 use crate::serve;
-use crate::wire::{self, Conn, Lost, Msg, Payload, Progress, Refused, Sent, VERSION};
+use crate::wire::{self, Conn, Lost, Msg, Payload, Progress, Refused, Sent, MAX_COMMAND, VERSION};
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -101,6 +101,31 @@ fn push<T: FnMut(Value)>(c: &mut dyn Conn, p: &Payload, v: u32, me: &str, retry:
         (Err(e), _) | (_, Err(e)) => Err(e),
         (Ok(s), Ok(Msg::Done { names, already })) => Ok((s, names, already)),
         _ => bail!("unexpected answer"),
+    }
+}
+
+/// Asks another computer to run something in a terminal there. It's only ever tried once, because a lost connection
+/// doesn't say whether it ran.
+pub fn command(home: &Home, peer: &Peer, command: &str) -> Result<Route> {
+    if command.len() > MAX_COMMAND {
+        bail!("that's too long for a command; send it as a file");
+    }
+    if command.contains('\0') {
+        bail!("that isn't text, so it can't be run");
+    }
+    let (mut c, route) = reach(home, peer)?;
+    let answer = wire::send(&mut c, &Msg::Run { command: command.replace("\r\n", "\n") })
+        .and_then(|_| wire::flush(&mut c))
+        .and_then(|_| wire::next(&mut c));
+    match answer {
+        Ok(Msg::Done { .. }) => Ok(route),
+        Ok(_) => bail!("unexpected answer"),
+        // An older copy hangs up on a message it doesn't know.
+        Err(e) if e.is::<Lost>() && lan::ping(home, peer).is_ok_and(|(_, v)| v < 3) => {
+            bail!("{} has an older Fwoop, which can't run commands. Update it there", peer.name)
+        }
+        Err(e) if e.is::<Lost>() => bail!("lost the connection to {}, so it may or may not have run", peer.name),
+        Err(e) => bail!("{}: {e:#}", peer.name),
     }
 }
 

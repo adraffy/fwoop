@@ -3,14 +3,14 @@
 Everything lives in a temporary folder, so your own Fwoop, its settings and your files aren't touched.
 
 Runs every part at once, then the speed check alone so its numbers are fair.
-Usage: run.py [pair|lan|address|many|later|speed]"""
+Usage: run.py [pair|lan|address|many|later|shell|speed]"""
 import hashlib, json, os, pathlib, queue, re, shutil, socket, subprocess, sys, tempfile, threading, time
 
 WINDOWS = os.name == "nt"
 if WINDOWS and not sys.flags.utf8_mode: # Everything Fwoop reads and prints is UTF-8.
     sys.exit(subprocess.run([sys.executable, "-X", "utf8", __file__, *sys.argv[1:]]).returncode)
 BIN = str(pathlib.Path(__file__).resolve().parent.parent / "core/target/release" / ("fwoop.exe" if WINDOWS else "fwoop"))
-PARTS = ["pair", "lan", "address", "many", "later"]
+PARTS = ["pair", "lan", "address", "many", "later", "shell"]
 if len(sys.argv) < 2:
     runs = [subprocess.Popen([sys.executable, "-X", "utf8", __file__, p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for p in PARTS]
     bad = 0
@@ -40,6 +40,7 @@ class Computer:
         self.trash = T / f"{name}-trash"; self.trash.mkdir()     # so your real Trash is left alone
         self.env = {**os.environ, "FWOOP_HOME": str(self.home), "FWOOP_PORT": str(self.port), "FWOOP_FIND_PORT": str(find or FIND), "FWOOP_TRASH": str(self.trash), "FWOOP_RETRY_SECONDS": "2", **dict.fromkeys(("TMPDIR", "TMP", "TEMP"), str(TEMP))}
         self.clip, self.events, self.p = {}, [], None
+        self.shell = {} # What the app says when it's asked to run something: {} once it has, or a problem.
         self.run("name", name)
     def run(self, *a, input=None, env={}, cwd=None):
         return subprocess.run([BIN, *map(str, a)], input=input, capture_output=True, text=True,
@@ -48,7 +49,7 @@ class Computer:
         r = self.run(*a, "--json", **k)
         return json.loads(r.stdout.strip().splitlines()[-1])
     def serve(self):
-        """Stands in for the native app: answers clipboard questions from self.clip."""
+        """Stands in for the native app: answers clipboard questions from self.clip, and only notes down commands."""
         p = self.p = subprocess.Popen([BIN, "serve", "--app"], env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         procs.append(p)
         def pump():
@@ -56,6 +57,8 @@ class Computer:
                 e = json.loads(line); self.events.append(e)
                 if e["event"] == "clipboard_wanted":
                     p.stdin.write(json.dumps({"id": e["id"], **self.clip}) + "\n"); p.stdin.flush()
+                if e["event"] == "command" and self.shell is not None:
+                    p.stdin.write(json.dumps({"id": e["id"], **self.shell}) + "\n"); p.stdin.flush()
         threading.Thread(target=pump, daemon=True).start()
         wait(lambda: any(e["event"] == "ready" for e in self.events))
     def stop(self):
@@ -90,11 +93,40 @@ def pair(a, b, code=None):
     r = b.json("pair", code or real)
     return p, real, r
 
+def tap(to):
+    """Sits in the middle of every connection to a computer, to listen in or get in the way."""
+    door = socket.create_server(("127.0.0.1", 0)); wire = bytearray(); flip = {"on": False}
+    # Drops the connection after so many bytes one way, a number of times. Or stalls it, as when Wi-Fi vanishes.
+    cut = {"times": 0, "after": 0, "up": True, "stall": False}
+    def relay():
+        while True:
+            c, _ = door.accept()
+            try: s = socket.create_connection(("127.0.0.1", to.port))
+            except OSError: c.close(); continue
+            def go(x, y, up):
+                total = 0
+                try:
+                    while d := x.recv(65536):
+                        if up == cut["up"] and cut["times"] and total > cut["after"]:
+                            if cut["stall"]: time.sleep(3)
+                            cut["times"] -= 1; cut["after"] = cut.get("then", cut["after"]); break
+                        if len(wire) < 10_000_000: wire.extend(d)
+                        d = bytearray(d)
+                        if flip["on"] and up and total > 200_000: d[len(d) // 2] ^= 1; flip["on"] = False
+                        total += len(d); y.sendall(d)
+                except OSError: pass
+                for q in (x, y):
+                    try: q.shutdown(socket.SHUT_RDWR)
+                    except OSError: pass
+            threading.Thread(target=go, args=(c, s, True), daemon=True).start(); threading.Thread(target=go, args=(s, c, False), daemon=True).start()
+    threading.Thread(target=relay, daemon=True).start()
+    return door.getsockname()[1], wire, flip, cut
+
 try:
     a, b, stranger = Computer("mini"), Computer("book"), Computer("stranger")
 
     p, real, _ = pair(a, b, "00000-00000") if PART == "lan" else (None, None, None)
-    if PART in ("many", "speed", "later"):
+    if PART in ("many", "speed", "later", "shell"):
         pair(a, b)
     if PART == "lan":
         r = b.json("pair", "00000-00000")
@@ -178,7 +210,62 @@ try:
         check("a folder you choose is used at once", r["path"] == str(new.resolve()) and (new / "one.txt").read_text() == "first", str(r))
         r = b.json("folder", T / "missing"); check("a missing folder is refused", r["event"] == "error" and b.json("folder")["path"] == str(new.resolve()), r.get("message"))
 
-    b_started = PART not in ("pair", "later")
+    if PART == "shell":
+        ran = lambda c=b: [(e["from"], e["command"]) for e in c.events if e["event"] == "command"]
+        run_there = lambda command, c=a, **k: c.json("send", "--shell", "--to", "book" if c is not b else "mini", input=command, **k)
+        r = run_there("whoami", env={"FWOOP_RETRY_SECONDS": "1"})
+        check("a command for a computer that's away fails, and doesn't wait", r["event"] == "error" and "can't reach" in r["message"] and a.json("waiting")["items"] == [], str(r))
+        r = a.run("send", "--shell", "--wait", input="whoami"); check("even when asked to", r.returncode == 1 and "can't wait" in r.stderr, r.stderr)
+        p = subprocess.Popen([BIN, "serve"], env=b.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True); procs.append(p)
+        wait(lambda: b.json("peers", "--check") and a.json("peers", "--check")["peers"][0]["via"])
+        b.run("commands", "mini", "on"); r = run_there("whoami"); b.run("commands", "mini", "off"); p.kill(); p.wait(5)
+        check("nor can it run where the app isn't open", r["event"] == "error" and "isn't running there" in r["message"], str(r))
+
+        a.serve(); b.serve()
+        r = run_there("whoami")
+        check("commands are refused until they're allowed", r["event"] == "error" and "Allow Shell Commands" in r["message"] and ran() == [], str(r))
+        check("and that computer's app hears that it was tried", wait(lambda: {"event": "command_refused", "from": "mini"} in b.events))
+        check("it says they're off", b.run("commands", "mini").stdout == "off\n" and b.json("peers")["peers"][0]["commands"] is False)
+        bad = [b.run("commands", *w).returncode for w in ((), ("mini", "maybe"), ("nobody", "on"))]
+        check("only on or off will do, for a computer it knows", bad == [1, 1, 1] and b.run("commands", "mini").stdout == "off\n", str(bad))
+        n = len(b.events); r = b.json("commands", "mini", "on")
+        check("they can be allowed", r == {"event": "commands", "name": "mini", "on": True} and b.json("peers")["peers"][0]["commands"] is True, str(r))
+        check("and the app hears about that", wait(lambda: {"event": "peers", "added": None} in b.events[n:]))
+        many = "cd ~\necho 'héllo' \"$HOME\" && ls | wc -l\n"; r = run_there(many)
+        check("then a command arrives exactly as written", r["event"] == "running" and r["to"] == "book" and r["via"] == "LAN" and ran() == [("mini", many)], f"{r} {ran()}")
+        run_there("one\r\ntwo"); check("with the usual line endings", ran()[-1] == ("mini", "one\ntwo"), str(ran()[-1:]))
+        n = len(ran()); r = run_there("whoami", b); check("allowing it one way doesn't allow it back", "Allow Shell Commands" in r.get("message", "") and ran(a) == [], str(r))
+        pair(b, stranger); r = run_there("whoami", stranger); check("nor for another paired computer", "Allow Shell Commands" in r.get("message", "") and len(ran()) == n, str(r))
+        (stranger.home / "peers.json").write_text(json.dumps([{**json.loads((stranger.home / "peers.json").read_text())[0], "commands": True}])); r = run_there("whoami", stranger)
+        check("and a computer can't allow itself", "Allow Shell Commands" in r.get("message", "") and len(ran()) == n, str(r))
+        b.shell = {"problem": "Terminal couldn't open"}; r = run_there("whoami"); b.shell = {}
+        check("if it can't start there, the reason comes back", r["event"] == "error" and r["message"] == "book: Terminal couldn't open", str(r))
+        n = len(ran()); said = [run_there(c) for c in ("", " \n ", "a\0b", "x" * 100_001)]
+        check("nothing, something that isn't text and something huge aren't sent", all(r["event"] == "error" for r in said) and len(ran()) == n, str(said)[:300])
+        r = run_there("x" * 100_000); check("a long one is fine", r["event"] == "running" and ran()[-1][1] == "x" * 100_000, str(r)[:200])
+        check("a file name with it is a mistake, not a command", a.run("send", "--shell", "ls", input="pwd").returncode == 1 and len(ran()) == n + 1)
+
+        # The answer gets lost, after it has started. Trying again could run it twice.
+        port, _, _, cut = tap(b); through = lambda: a.edit_peers(lambda d: d[0].update(last_addr=f"127.0.0.1:{port}"))
+        def dropping(up, command):
+            """How many times it ran, and what was said, for a connection that's cut after each number of bytes."""
+            out = []
+            for after in range(0, 260, 20):
+                n = len(ran()); cut.update(times=1, after=after, up=up); through(); r = run_there(command); cut.update(times=0); out.append((len(ran()) - n, r))
+            return out
+        out = dropping(False, "echo once"); lost = [r for _, r in out if "may or may not" in r.get("message", "")]
+        check("a lost answer never runs it twice, and says it may have run", all(n <= 1 for n, _ in out) and any(n == 1 and r in lost for n, r in out), str([(n, r.get("message", r["event"])) for n, r in out]))
+        out = dropping(True, "echo " + "y" * 400); check("half a command never runs", all((n, r["event"]) in ((0, "error"), (1, "running"), (1, "error")) for n, r in out) and all(c == "echo " + "y" * 400 for _, c in ran()[-sum(n for n, _ in out):] or [("", "echo " + "y" * 400)]), str([(n, r.get("message", r["event"])) for n, r in out]))
+        a.edit_peers(lambda d: d[0].update(last_addr=f"127.0.0.1:{b.port}"))
+
+        nobody = Computer("nobody"); fake = {**json.loads((a.home / "peers.json").read_text())[0], "last_addr": f"127.0.0.1:{b.port}"}; (nobody.home / "peers.json").write_text(json.dumps([fake]))
+        n, m = len(ran()), len(b.events); r = run_there("whoami", nobody); check("a stranger can't run anything, and nobody is told", r["event"] == "error" and "Allow" not in r["message"] and len(ran()) == n and len(b.events) == m, str(r))
+        b.run("commands", "mini", "off"); r = run_there("whoami"); check("turning it off counts at once", "Allow Shell Commands" in r.get("message", "") and len(ran()) == n, str(r))
+        b.run("commands", "mini", "on"); b.run("address", "mini", "off"); a.json("peers", "--check"); still = b.run("commands", "mini").stdout
+        b.run("forget", "mini"); a.run("forget", "book"); pair(a, b); r = run_there("whoami")
+        check("it stays on through other changes, but not after forgetting and pairing again", still == "on\n" and b.run("commands", "mini").stdout == "off\n" and "Allow Shell Commands" in r.get("message", "") and len(ran()) == n, f"{still} {r}")
+
+    b_started = PART not in ("pair", "later", "shell")
     if b_started: b.serve()
     src = T / "src"; (src / "Trip/photos/empty").mkdir(parents=True)
     (src / "Trip/notes é 日本.txt").write_text("hello"); (src / "Trip/photos/a.bin").write_bytes(os.urandom(3_000_000))
@@ -261,32 +348,8 @@ try:
         check("a used code is dead", json.loads(dead.communicate(timeout=20)[0])["event"] == "error")
 
         # Listen in on a real transfer through a tap in the middle.
-        tap = socket.create_server(("127.0.0.1", 0)); wire = bytearray(); flip = {"on": False}
-        # Drops the connection after so many bytes one way, a number of times. Or stalls it, as when Wi-Fi vanishes.
-        cut = {"times": 0, "after": 0, "up": True, "stall": False}
-        def relay():
-            while True:
-                c, _ = tap.accept()
-                try: s = socket.create_connection(("127.0.0.1", b.port))
-                except OSError: c.close(); continue
-                def go(x, y, up):
-                    total = 0
-                    try:
-                        while d := x.recv(65536):
-                            if up == cut["up"] and cut["times"] and total > cut["after"]:
-                                if cut["stall"]: time.sleep(3)
-                                cut["times"] -= 1; cut["after"] = cut.get("then", cut["after"]); break
-                            if len(wire) < 10_000_000: wire.extend(d)
-                            d = bytearray(d)
-                            if flip["on"] and up and total > 200_000: d[len(d) // 2] ^= 1; flip["on"] = False
-                            total += len(d); y.sendall(d)
-                    except OSError: pass
-                    for q in (x, y):
-                        try: q.shutdown(socket.SHUT_RDWR)
-                        except OSError: pass
-                threading.Thread(target=go, args=(c, s, True), daemon=True).start(); threading.Thread(target=go, args=(s, c, False), daemon=True).start()
-        threading.Thread(target=relay, daemon=True).start()
-        through = lambda: a.edit_peers(lambda d: d[0].update(last_addr=f"127.0.0.1:{tap.getsockname()[1]}"))
+        port, wire, flip, cut = tap(b)
+        through = lambda: a.edit_peers(lambda d: d[0].update(last_addr=f"127.0.0.1:{port}"))
         marker = b"FIND-ME-" * 4; f = src / "marker-name.txt"; f.write_bytes(marker * 100); through(); a.json("send", f)
         keys = [bytes.fromhex(json.loads((x.home / "identity.json").read_text())["public"]) for x in (a, b)]
         check("an eavesdropper sees no content, names or keys", len(wire) > 3000 and not any(x in wire for x in [b"FIND-ME", b"marker-name", b"mini", b"book", *keys]), f"{len(wire)} bytes captured")

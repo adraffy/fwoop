@@ -3,7 +3,7 @@ import Carbon.HIToolbox
 import ServiceManagement
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
-    private let core: Core, settings: UserDefaults, tool: CommandLineTool, toast: Toast, sounds: Sounds, updates: Updates
+    private let core: Core, settings: UserDefaults, tool: CommandLineTool, toast: Toast, sounds: Sounds, updates: Updates, shell: Shell
     private lazy var computers = Computers(core: core)
     private lazy var pairing = PairWindow(core: core)
     private let tiles = Tiles(), moves = Moves()
@@ -28,13 +28,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
     }
 
     init(core: Core = Core(helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/fwoop")), settings: UserDefaults = .standard, tool: CommandLineTool = CommandLineTool(),
-         toast: Toast = Toast(), sounds: Sounds? = nil, updates: Updates = Updates()) {
+         toast: Toast = Toast(), sounds: Sounds? = nil, updates: Updates = Updates(), shell: Shell = Shell()) {
         self.core = core
         self.tool = tool
         self.toast = toast
         self.sounds = sounds ?? Sounds(settings: settings)
         self.settings = settings
         self.updates = updates
+        self.shell = shell
         super.init()
         moves.onChange = { [weak self] in self?.movesChanged() }
         computers.onChange = { [weak self] in self?.computersChanged(list: $0) }
@@ -77,6 +78,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             case .files(let f): self?.send(f, to: name, failed: failed)
             case .note(let s): self?.transfer(["send", "--wait", "--text", "--to", name], input: s, to: name, failed: failed)
             case .clipboard(let s): self?.transfer(["send", "--clipboard", "--to", name], input: s, to: name, failed: failed)
+            case .command(let s): self?.transfer(["send", "--shell", "--to", name], input: s, to: name, failed: failed)
             }
         }
         let mods = controlKey | optionKey
@@ -129,6 +131,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
             sounds.play(.receive)
             Clipboard.write(text: e["text"] as? String ?? "")
             toast.show("Text from \(from)", "It's on your clipboard.")
+        case "command":
+            guard let id = e["id"], let command = e["command"] as? String else { return }
+            shell.run(command, from: from) { [weak self] problem in
+                self?.core.reply(problem.map { ["id": id, "problem": $0] } ?? ["id": id])
+                if let problem { self?.toast.show("Command Failed", "From \(from): \(problem)", problem: true); return }
+                self?.icon?.burst()
+                self?.sounds.play(.receive)
+                self?.toast.show("Command from \(from)", App.firstLine(command), seconds: 10) { self?.shell.show() }
+            }
+        case "command_refused":
+            toast.show("\(from) tried to run a command", "It isn't allowed to. To change that, choose \(from) in the menu.", problem: true, seconds: 10)
         case "received":
             let files = (e["paths"] as? [String] ?? []).map { URL(fileURLWithPath: $0) }
             guard let first = files.first else { return }
@@ -148,6 +161,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         computers.check(changed: true)
     }
 
+    static func firstLine(_ s: String) -> String {
+        let lines = s.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return (lines.first ?? "") + (lines.count > 1 ? " …" : "")
+    }
     static func title(_ first: URL, of count: Int) -> String {
         count == 1 ? first.lastPathComponent : "\(first.lastPathComponent) and \(count - 1) more"
     }
@@ -227,9 +244,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         core.run(args, input: input, event: { [weak self] in self?.moves.update(move, $0) }) { [weak self] r in
             self?.moves.end(move)
             switch r {
-            case .success(let j): j["event"] as? String == "later_added" ? self?.willWait(j, for: name) : self?.sent(j, to: name)
+            case .success(let j) where j["event"] as? String == "later_added": self?.willWait(j, for: name)
+            case .success(let j) where j["event"] as? String == "running":
+                self?.sounds.play(.send)
+                self?.toast.show("Running on \(name)", App.firstLine(input ?? ""), seconds: 3)
+            case .success(let j): self?.sent(j, to: name)
             case .failure(let e):
-                self?.toast.show("Send Failed", e.localizedDescription, problem: true)
+                self?.toast.show("Send Failed", e.localizedDescription, problem: true, seconds: 10)
                 failed()
             }
         }
@@ -386,6 +407,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
                     sub.addItem(.separator())
                     add("Make Active", #selector(makeActive(_:)), value: p, to: sub)
                 }
+                add(c.commands ? "Allow Shell Commands" : "Allow Shell Commands…", #selector(toggleCommands(_:)), value: p, to: sub)
+                sub.items.last?.state = c.commands ? .on : .off
+                sub.items.last?.toolTip = "Whether \(p) can run something on this Mac, in a Terminal window."
                 add("Forget…", #selector(forget(_:)), value: p, to: sub)
                 showRoutes(c, in: sub)
                 i.submenu = sub
@@ -485,6 +509,20 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         do {
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }
         } catch { toast.show("Couldn't change that", error.localizedDescription, problem: true) }
+    }
+    /// Asks before letting another computer run things here. Tests replace it.
+    lazy var confirmCommands: (_ name: String) -> Bool = { [weak self] name in
+        self?.alert("Let \(name) run commands on this Mac?", "Whoever is using \(name) can then open a Terminal window here and do anything you can do on this Mac. Only allow this for a computer that nobody else uses.", "Allow").runModal() == .alertFirstButtonReturn
+    }
+    @objc private func toggleCommands(_ i: NSMenuItem) {
+        guard let name = i.representedObject as? String, let now = computers.all.first(where: { $0.name == name })?.commands, now || confirmCommands(name) else { return }
+        core.run(["commands", "--", name, now ? "off" : "on"]) { [weak self] r in
+            self?.computers.refresh()
+            switch r {
+            case .success: self?.toast.show(now ? "\(name) can't run commands here now" : "\(name) can run commands here", now ? "You can allow it again in the menu." : "On \(name), choose Write, then Shell.")
+            case .failure(let e): self?.toast.show("Couldn't change that", e.localizedDescription, problem: true)
+            }
+        }
     }
     @objc private func forget(_ i: NSMenuItem) {
         guard let name = i.representedObject as? String else { return }

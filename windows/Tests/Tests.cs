@@ -66,6 +66,22 @@ namespace Fwoop
             public QuietSounds(Settings s) : base(s) { }
             protected override void Start(string which) => Heard.Add(which);
         }
+        /// <summary>Runs what the window would, without opening one, and waits for it to finish.</summary>
+        sealed class QuietShell : Shell
+        {
+            public string Output = "", File;
+            public int Times;
+            public Exception Problem;
+            protected override void Start(ProcessStartInfo info)
+            {
+                Times++;
+                File = info.EnvironmentVariables["FWOOP_COMMAND"];
+                if (Problem != null) throw Problem;
+                info.Arguments = info.Arguments.Replace("-NoExit ", "-NoProfile ");
+                (info.RedirectStandardOutput, info.CreateNoWindow) = (true, true);
+                using (var p = Process.Start(info)) Output = p.StandardOutput.ReadToEnd();
+            }
+        }
         sealed class PretendClip : Clip
         {
             public Dictionary<string, object> Now = new Dictionary<string, object>();
@@ -196,8 +212,8 @@ namespace Fwoop
             // A new copy of the app, with nothing paired
             var (mine, inbox) = Computer("mine");
             var (other, otherInbox) = Computer("other");
-            var toast = new QuietToast(); var clip = new PretendClip(); var sounds = new QuietSounds(settings); var updates = new PretendUpdates("0.1.4");
-            var app = new App(new App.Parts { Core = mine, Settings = settings, Toast = toast, Clip = clip, Sounds = sounds, Updates = updates });
+            var toast = new QuietToast(); var clip = new PretendClip(); var sounds = new QuietSounds(settings); var updates = new PretendUpdates("0.1.4"); var shell = new QuietShell();
+            var app = new App(new App.Parts { Core = mine, Settings = settings, Toast = toast, Clip = clip, Sounds = sounds, Updates = updates, Shell = shell });
             app.Start();
             Check("the first time, it opens the pairing window", Wait(20, () => app.Pairing.Visible && app.Pairing.Code.Text.Contains("-") && !app.Pairing.Code.Text.Contains("·")), app.Pairing.Code.Text);
             app.Fill();
@@ -220,7 +236,7 @@ namespace Fwoop
             Check("the menu shows it's reachable", Wait(20, () => Menu().Contains("MacBook ●")), string.Join("|", Menu()));
             Check("the active one's actions are at the top", Menu().Take(5).SequenceEqual(new[] { "Paste from", "Write…", "Send Files…", "Send Folder…", "" }) && Find(app.Menu.Items, "MacBook").Checked);
             var sub = Titles(Find(app.Menu.Items, "MacBook").DropDownItems);
-            Check("its submenu says where it is", sub.Length == 5 && sub[0] == "Forget…" && sub[2].StartsWith("-Local network: ") && sub[3] == "Add Address…" || sub.Length == 4 && sub[2].StartsWith("-Local network: ") && sub[3] == "Add Address…", string.Join("|", sub));
+            Check("its submenu says where it is", sub.Length == 5 && sub[0] == "Allow Shell Commands…" && sub[1] == "Forget…" && sub[3].StartsWith("-Local network: ") && sub[4] == "Add Address…", string.Join("|", sub));
 
             // Sending
             var file = Path.Combine(root, "report é.txt"); File.WriteAllText(file, "hello");
@@ -232,7 +248,7 @@ namespace Fwoop
             Check("a note arrives as a file", Wait(20, () => Directory.GetFiles(otherInbox).Length == 2) && Directory.GetFiles(otherInbox).Any(f => File.ReadAllText(f) == "Buy milk\nand eggs") && !app.Note.Visible, string.Join("|", Directory.GetFiles(otherInbox)));
             string heard = null; Action<Json> clipboard = e => { if (e.Event == "text") heard = e.Text("text"); };
             other.OnEvent = clipboard;
-            app.Note.Open("MacBook"); app.Note.Draft = "over there"; app.Note.ToClipboard = true; app.Note.Send();
+            app.Note.Open("MacBook"); app.Note.Draft = "over there"; app.Note.Way = NoteWindow.Kind.Clipboard; app.Note.Send();
             Check("text can go to the other clipboard", Wait(20, () => heard == "over there"), heard);
             app.Note.Open("MacBook"); clip.Now = new Dictionary<string, object> { ["files"] = new[] { file } };
             app.Note.Attach(new[] { file, file });
@@ -266,6 +282,56 @@ namespace Fwoop
             int before = toast.Said.Count; app.Paste("MacBook", false);
             Check("and its files", Wait(20, () => toast.Said.Count > before) && clip.Now["files"] is string[] f1 && File.ReadAllText(f1[0]) == "hi", toast.Last);
 
+            // Commands from the other computer
+            ToolStripMenuItem Allow() { app.Fill(); return Find(app.Menu.Items, "MacBook").DropDownItems.OfType<ToolStripMenuItem>().First(i => i.Text.StartsWith("Allow Shell")); }
+            var questions = 0; var yes = false; var asks = app.Confirm; app.Confirm = (title, text, ok) => { questions++; return yes; };
+            r = Do(other, new[] { "send", "--shell" }, "whoami");
+            Check("a command isn't run until you allow it, and you hear about it", r.Why != null && r.Why.Contains("Allow Shell Commands") && Wait(10, () => toast.Last == "MacBook tried to run a command") && shell.Times == 0, r.Why + " " + toast.Last);
+            Allow().PerformClick(); Pause(0.5);
+            Check("allowing it asks first, and Cancel changes nothing", questions == 1 && !Allow().Checked && Do(mine, "commands", "MacBook").J.Flag("on") == false);
+            yes = true; Allow().PerformClick();
+            Check("then it's checked", Wait(10, () => Allow().Checked) && Allow().Text == "Allow Shell Commands" && Wait(10, () => toast.Last == "MacBook can run commands here"), toast.Last);
+            var ran = Path.Combine(root, "ran.txt"); var wrote = "# a note\n$x = 'it''s ' + (6 * 7) + \" \u2019h\u00e9llo\u2019\"\nSet-Content -Encoding UTF8 -LiteralPath '" + ran + "' ($x, (Get-Location).Path, \"[$env:FWOOP_COMMAND]\")\nWrite-Host finished";
+            r = Do(other, new[] { "send", "--shell" }, wrote);
+            var lines = File.Exists(ran) ? File.ReadAllLines(ran) : new string[0];
+            Check("a command runs in PowerShell, in your own folder", r.J?.Event == "running" && lines.SequenceEqual(new[] { "it's 42 \u2019h\u00e9llo\u2019", Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "[]" }) && shell.Output.StartsWith("From MacBook:") && shell.Output.TrimEnd().EndsWith("finished"), r.Why + " " + string.Join("|", lines) + " " + shell.Output);
+            Check("a notice says what it was, and nothing is left behind", toast.Last == "Command from MacBook" && toast.Details.Last() == "# a note …" && !File.Exists(shell.File), toast.Last + " " + toast.Details.Last());
+            Check("a computer's name can't run anything", shell.Run("Write-Host ok", "It\u2019s $(1+1)'s \"PC\"; exit") == null && shell.Output.StartsWith("From It") && shell.Output.Contains("s $(1+1)'s \"PC\"; exit:") && shell.Output.TrimEnd().EndsWith("ok"), shell.Output);
+            shell.Problem = new System.ComponentModel.Win32Exception(5); r = Do(other, new[] { "send", "--shell" }, "whoami"); shell.Problem = null;
+            Check("if it can't start, both sides hear why, and nothing is left behind", r.Why != null && r.Why.Contains("PowerShell couldn't open there") && toast.Last == "Command Failed" && !File.Exists(shell.File), r.Why);
+            Allow().PerformClick(); Wait(10, () => !Allow().Checked); var times = shell.Times; r = Do(other, new[] { "send", "--shell" }, "whoami");
+            Check("turning it off needs no question, and counts at once", questions == 2 && !Allow().Checked && r.Why != null && r.Why.Contains("Allow Shell Commands") && shell.Times == times, r.Why);
+            app.Confirm = asks;
+
+            // And to it
+            var told = new List<string>(); var answering = other.OnEvent; string cannot = null;
+            other.OnEvent = e =>
+            {
+                answering(e);
+                if (e.Event != "command") return;
+                told.Add(e.Text("command"));
+                var back = new Dictionary<string, object> { ["id"] = e.Number("id") }; if (cannot != null) back["problem"] = cannot;
+                other.Reply(back);
+            };
+            Do(other, "commands", Do(other, "peers").J.Parts("peers").First().Text("name"), "on");
+            app.Note.Open("MacBook"); app.Note.Draft = "brew upgrade\nls"; app.Note.Way = NoteWindow.Kind.Command; Shoot("note-shell");
+            Check("with Shell chosen, it says Run", app.Note.Does == "Run" && app.Note.Hint.StartsWith("Enter runs it there"), app.Note.Does + " " + app.Note.Hint);
+            app.Note.Send();
+            Check("and what you wrote is run there", Wait(20, () => toast.Last == "Running on MacBook") && told.SequenceEqual(new[] { "brew upgrade\nls" }) && toast.Details.Last() == "brew upgrade …", toast.Last + " " + string.Join("|", told));
+            Check("the next thing you write isn't run by mistake", app.Note.Way == NoteWindow.Kind.Note && app.Note.Does == "Send" && app.Note.Hint.StartsWith("Enter sends"), app.Note.Way);
+            cannot = "Terminal couldn't open there"; app.Note.Open("MacBook"); app.Note.Draft = "ls"; app.Note.Way = NoteWindow.Kind.Command; app.Note.Send();
+            Check("a command that didn't run comes back, still as one", Wait(20, () => app.Note.Visible && app.Note.Draft == "ls") && app.Note.Way == NoteWindow.Kind.Command && app.Note.Hint == "It may not have run. Enter tries again.", app.Note.Way + " " + app.Note.Hint);
+            app.Note.GiveBack(new NoteWindow.Item { Kind = NoteWindow.Kind.Note, Text = "Dear diary" }, "MacBook");
+            Check("but never together with something that isn't", app.Note.Way == NoteWindow.Kind.Note && app.Note.Draft == "Dear diary\n\nls", app.Note.Way + " " + app.Note.Draft);
+            app.Note.Draft = ""; app.Note.Hide(); other.OnEvent = answering;
+            if (Real)
+            {
+                File.Delete(ran);
+                var cantOpen = new Shell().Run("Write-Host hello from the other computer\nSet-Content -LiteralPath '" + ran + "' done\nStart-Sleep 4\nexit", "MacBook");
+                Check("it really opens a window", cantOpen == null && Wait(40, () => File.Exists(ran)), cantOpen);
+                Pause(1); Shoot("shell"); Pause(5);
+            }
+
             // Away
             other.Stop(); Pause(1); before = sounds.Heard.Count;
             File.WriteAllText(file, "changed"); app.Zone.OnDrop("MacBook", new[] { file });
@@ -276,8 +342,8 @@ namespace Fwoop
             app.Fill(); Find(app.Menu.Items, "Waiting for MacBook: keep me").DropDownItems[0].PerformClick();
             Check("cancelling a note gives it back", Wait(10, () => app.Note.Draft == "keep me" && app.Note.Visible) && Wait(5, () => Menu().Count(m => m.StartsWith("Waiting")) == 1), app.Note.Draft);
             app.Note.Draft = ""; app.Note.Hide();
-            app.Note.Open("MacBook"); app.Note.Draft = "for the clipboard"; app.Note.ToClipboard = true; app.Note.Send();
-            Check("text for a clipboard doesn't wait, and comes back", Wait(30, () => app.Note.Visible && app.Note.Draft == "for the clipboard") && app.Note.ToClipboard && toast.Last == "Send Failed", toast.Last);
+            app.Note.Open("MacBook"); app.Note.Draft = "for the clipboard"; app.Note.Way = NoteWindow.Kind.Clipboard; app.Note.Send();
+            Check("text for a clipboard doesn't wait, and comes back", Wait(30, () => app.Note.Visible && app.Note.Draft == "for the clipboard") && app.Note.Way == NoteWindow.Kind.Clipboard && toast.Last == "Send Failed", toast.Last);
             app.Note.Draft = ""; app.Note.Hide();
             Check("the menu says it's offline", Wait(1, () => { app.Fill(); return false; }) || true);
             other.Start("MacBook"); Pause(1); Do(other, "peers", "--check");

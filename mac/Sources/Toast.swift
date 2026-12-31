@@ -60,7 +60,7 @@ class Toast {
     private var panel: NSPanel?
     private var hide: DispatchWorkItem?
 
-    func show(_ title: String, _ detail: String, files: [URL] = [], problem: Bool = false, seconds: Double = 6) {
+    func show(_ title: String, _ detail: String, files: [URL] = [], problem: Bool = false, seconds: Double = 6, onClick: @escaping () -> Void = {}) {
         hide?.cancel()
         panel?.orderOut(nil)
         guard let area = NSScreen.main?.visibleFrame else { return }
@@ -76,6 +76,7 @@ class Toast {
         view.onClick = { [weak p] in
             p?.orderOut(nil)
             if !files.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(files) }
+            onClick()
         }
         p.orderFrontRegardless()
         panel = p

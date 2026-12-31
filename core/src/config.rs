@@ -48,6 +48,10 @@ pub struct Peer {
     /// on the network which computer you're looking for, and a search doesn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// Whether it may run commands here. That's as much as sitting at this computer, so it's off until someone
+    /// here turns it on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commands: bool,
     /// From versions that could use SSH. The name in it becomes the address.
     #[serde(default, skip_serializing)]
     pub ssh: Option<String>,
@@ -318,6 +322,7 @@ impl Home {
                 new.seen = new.seen.or(old.seen.clone());
                 new.address = new.address.or(old.address.clone());
                 new.host = new.host.or(old.host.clone());
+                new.commands |= old.commands;
             }
             peers.retain(|p| p.key != new.key);
             let base = new.name.clone();

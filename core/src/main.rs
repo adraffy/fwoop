@@ -30,6 +30,7 @@ const HELP: &str = "fwoop: send files, folders and text straight to your other c
   fwoop send FILE...               send files or folders
   fwoop send --text [--name FILE]  send typed or piped text as a file
   fwoop send --clipboard           send piped text to the other clipboard
+  fwoop send --shell               run typed or piped text in a terminal there, if that computer allows it
   fwoop waiting [cancel ID|all]    list what's waiting for a computer that's away, or don't send it after all
   fwoop paste [FOLDER]             fetch what's on the other computer's clipboard
   fwoop paste --text               print the text on it, or fail if it isn't text
@@ -37,6 +38,7 @@ const HELP: &str = "fwoop: send files, folders and text straight to your other c
 
   fwoop peers [--check]            list paired computers, and whether they answer
   fwoop address NAME [ADDRESS|off] show or set where else to find a computer, besides this network
+  fwoop commands NAME [on|off]     whether that computer may run commands on this one, which is off until you turn it on
   fwoop forget NAME                stop trusting a computer
   fwoop name [NEW NAME]            show or change this computer's name
   fwoop folder [FOLDER]            show or change where received files go
@@ -57,6 +59,7 @@ struct Args {
     json: bool,
     text: bool,
     clipboard: bool,
+    shell: bool,
     check: bool,
     app: bool,
     wait: bool,
@@ -67,7 +70,7 @@ struct Args {
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args> {
     let mut a = Args {
-        words: vec![], json: false, text: false, clipboard: false, check: false, app: false, wait: false,
+        words: vec![], json: false, text: false, clipboard: false, shell: false, check: false, app: false, wait: false,
         to: None, name: None, at: None,
     };
     while let Some(w) = it.next() {
@@ -76,6 +79,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args> {
             "--json" => a.json = true,
             "--text" => a.text = true,
             "--clipboard" => a.clipboard = true,
+            "--shell" => a.shell = true,
             "--check" => a.check = true,
             "--app" => a.app = true,
             "--wait" => a.wait = true,
@@ -140,6 +144,9 @@ fn send(home: &Home, a: &Args) -> Result<()> {
     if a.wait && a.clipboard {
         bail!("text for the other clipboard can't wait, because by then it could replace something else");
     }
+    if a.shell {
+        return send_command(home, a);
+    }
     let payload = if a.clipboard {
         Payload::Text(stdin_text()?)
     } else if a.text {
@@ -175,6 +182,27 @@ fn send(home: &Home, a: &Args) -> Result<()> {
     }
     for s in sent.skipped {
         println!("Skipped {} (a link or special file)", s.display());
+    }
+    Ok(())
+}
+
+fn send_command(home: &Home, a: &Args) -> Result<()> {
+    if a.wait {
+        bail!("a command can't wait, because by then you may not expect it");
+    }
+    if a.text || a.clipboard || a.words.len() > 1 {
+        bail!("--shell takes the command from what's typed or piped, and nothing else");
+    }
+    let command = stdin_text()?;
+    if command.trim().is_empty() {
+        bail!("no command to run");
+    }
+    let peer = home.pick(a.to.as_deref())?;
+    let route = send::command(home, &peer, &command)?;
+    if a.json {
+        serve::emit(json!({"event": "running", "to": peer.name, "via": route.via, "at": route.at}));
+    } else {
+        println!("Running on {} at {}", peer.name, route.at);
     }
     Ok(())
 }
@@ -375,7 +403,7 @@ fn peers(home: &Home, a: &Args) -> Result<()> {
         if a.json {
             let p = now.iter().find(|n| n.key == p.key).unwrap_or(p);
             let (via, at) = route.map(|r| (r.via, r.at)).unzip();
-            out.push(json!({"name": p.name, "host": p.host, "address": p.address, "via": via, "at": at, "why": why,
+            out.push(json!({"name": p.name, "host": p.host, "address": p.address, "commands": p.commands, "via": via, "at": at, "why": why,
                 "addr": p.last_addr.as_deref().map(lan::short)}));
         } else if a.check {
             match (route, why) {
@@ -391,6 +419,14 @@ fn peers(home: &Home, a: &Args) -> Result<()> {
         serve::emit(json!({"event": "peers", "peers": out}));
     }
     Ok(())
+}
+
+fn on_or_off(w: &str) -> Result<bool> {
+    match w {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => bail!("choose on or off"),
+    }
 }
 
 fn run() -> Result<()> {
@@ -461,6 +497,20 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
+        Some("commands") => {
+            let mut peer = home.pick(Some(a.words.get(1).ok_or_else(|| anyhow!("which computer?"))?))?;
+            if let Some(w) = a.words.get(2) {
+                peer.commands = on_or_off(w)?;
+                home.update_peer(&peer.key, |p| p.commands = peer.commands)?;
+                serve::tell_app(&home, &Msg::PeersChanged { added: None });
+            }
+            if a.json {
+                serve::emit(json!({"event": "commands", "name": peer.name, "on": peer.commands}));
+            } else {
+                println!("{}", if peer.commands { "on" } else { "off" });
+            }
+            Ok(())
+        }
         Some("forget") => {
             let n = a.words.get(1).ok_or_else(|| anyhow!("which computer?"))?;
             if !home.forget(n)? {
@@ -495,11 +545,7 @@ fn run() -> Result<()> {
         Some("replace") => {
             let mut s = home.settings()?;
             if let Some(w) = a.words.get(1) {
-                s.replace = match w.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => bail!("choose on or off"),
-                };
+                s.replace = on_or_off(w)?;
                 home.save_settings(&s)?;
             }
             if a.json {

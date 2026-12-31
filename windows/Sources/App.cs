@@ -22,6 +22,7 @@ namespace Fwoop
             public Clip Clip = new Clip();
             public Updates Updates = new Updates();
             public Sounds Sounds;
+            public Shell Shell = new Shell();
         }
 
         public static readonly Icon Picture = new Icon(typeof(App).Assembly.GetManifestResourceStream("Fwoop.ico"));
@@ -33,6 +34,7 @@ namespace Fwoop
         readonly Clip clip;
         readonly Updates updates;
         readonly Sounds sounds;
+        readonly Shell shell;
         readonly Computers computers;
         readonly Moves moves = new Moves();
         readonly Waiting waiting;
@@ -60,7 +62,7 @@ namespace Fwoop
 
         public App(Parts p)
         {
-            (core, settings, toast, clip, updates) = (p.Core, p.Settings, p.Toast, p.Clip, p.Updates);
+            (core, settings, toast, clip, updates, shell) = (p.Core, p.Settings, p.Toast, p.Clip, p.Updates, p.Shell);
             sounds = p.Sounds ?? new Sounds(settings);
             computers = new Computers(core) { OnChange = ComputersChanged };
             waiting = new Waiting(moves) { OnChange = Rebuild };
@@ -173,6 +175,18 @@ namespace Fwoop
                     if (clip.Write(e.Text("text") ?? "")) toast.Show("Text from " + from, "It's on your clipboard.");
                     else toast.Show("Receive Failed", $"From {from}: another program is using the clipboard, so its text couldn't go there.", problem: true);
                     break;
+                case "command":
+                    if (!(e.Number("id") is long asked) || !(e.Text("command") is string command)) break;
+                    var cant = shell.Run(command, from);
+                    core.Reply(cant == null ? new Dictionary<string, object> { ["id"] = asked } : new Dictionary<string, object> { ["id"] = asked, ["problem"] = cant });
+                    if (cant != null) { toast.Show("Command Failed", $"From {from}: {cant}", problem: true); break; }
+                    Icon.Burst();
+                    sounds.Play("receive");
+                    toast.Show("Command from " + from, FirstLine(command), seconds: 10);
+                    break;
+                case "command_refused":
+                    toast.Show(from + " tried to run a command", $"It isn't allowed to. To change that, choose {from} in the menu.", problem: true, seconds: 10);
+                    break;
                 case "received":
                     var files = e.Texts("paths");
                     if (files.Length == 0) break;
@@ -193,6 +207,11 @@ namespace Fwoop
         // Words
 
         public static string Sentence(string s) => s.Length == 0 ? s : char.ToUpper(s[0]) + s.Substring(1) + (s.EndsWith(".") ? "" : ".");
+        public static string FirstLine(string s)
+        {
+            var lines = s.Split('\r', '\n').Select(l => l.Trim()).Where(l => l != "").ToArray();
+            return (lines.FirstOrDefault() ?? "") + (lines.Length > 1 ? " …" : "");
+        }
         public static string Title(string[] files) => Path.GetFileName(files[0]) + (files.Length == 1 ? "" : $" and {files.Length - 1} more");
         /// <summary>What to say about files that arrived when you had some of them before, or null if they're all new.</summary>
         public static string About(Json e, int count)
@@ -263,7 +282,8 @@ namespace Fwoop
         {
             void Failed() => Note.GiveBack(what, name);
             if (what.Kind == NoteWindow.Kind.Files) Send(what.Files, name, Failed);
-            else Transfer(what.Kind == NoteWindow.Kind.Note ? new[] { "send", "--wait", "--text", "--to", name } : new[] { "send", "--clipboard", "--to", name }, name, what.Text, Failed);
+            else if (what.Kind == NoteWindow.Kind.Note) Transfer(new[] { "send", "--wait", "--text", "--to", name }, name, what.Text, Failed);
+            else Transfer(new[] { "send", what.Kind == NoteWindow.Kind.Command ? "--shell" : "--clipboard", "--to", name }, name, what.Text, Failed);
         }
 
         public void Transfer(IEnumerable<string> args, string name, string input = null, Action failed = null)
@@ -274,10 +294,15 @@ namespace Fwoop
                 moves.End(move);
                 if (why != null)
                 {
-                    toast.Show("Send Failed", App.Sentence(why), problem: true);
+                    toast.Show("Send Failed", App.Sentence(why), problem: true, seconds: 10);
                     failed?.Invoke();
                 }
                 else if (j.Event == "later_added") toast.Show("Waiting for " + name, (j.Text("what") ?? "It") + " goes when it's back. The menu can cancel it.");
+                else if (j.Event == "running")
+                {
+                    sounds.Play("send");
+                    toast.Show("Running on " + name, FirstLine(input ?? ""), seconds: 3);
+                }
                 else WasSent(j, name);
             }, input, e => moves.Update(move, e));
         }
@@ -423,6 +448,9 @@ namespace Fwoop
                         items.Add(new ToolStripSeparator());
                         items.Add(Item("Make Active", () => { Active = c.Name; ShowState(); }));
                     }
+                    var allow = Item(c.Commands ? "Allow Shell Commands" : "Allow Shell Commands…", () => ToggleCommands(c), c.Commands);
+                    allow.ToolTipText = $"Whether {c.Name} can run something on this PC, in a PowerShell window.";
+                    items.Add(allow);
                     items.Add(Item("Forget…", () => Forget(c.Name)));
                     items.Add(new ToolStripSeparator());
                     var row = Sub(c.Name, c.Name == active, items.ToArray());
@@ -478,6 +506,18 @@ namespace Fwoop
         public Func<string, string, string, bool> Confirm = Ask.Confirm;
         public Func<string, string, string> AskAddress = (name, now) => Ask.Words("Address for " + name,
             "On the same network, Fwoop finds it by itself. To reach it from anywhere else, enter its name or IP address, such as its Tailscale name. " + PairWindow.PortNote + (now == "" ? "" : " To stop using an address, leave this empty."), "Save", now, "mac.example.com");
+
+        void ToggleCommands(Computers.One c)
+        {
+            if (!c.Commands && !Confirm($"Let {c.Name} run commands on this PC?", $"Whoever is using {c.Name} can then open a PowerShell window here and do anything you can do on this PC. Only allow this for a computer that nobody else uses.", "Allow")) return;
+            core.Run(new[] { "commands", "--", c.Name, c.Commands ? "off" : "on" }, (j, why) =>
+            {
+                computers.Refresh();
+                if (why != null) toast.Show("Couldn't change that", App.Sentence(why), problem: true);
+                else if (c.Commands) toast.Show(c.Name + " can't run commands here now", "You can allow it again in the menu.");
+                else toast.Show(c.Name + " can run commands here", $"On {c.Name}, choose Write, then Shell.");
+            });
+        }
 
         void Forget(string name)
         {

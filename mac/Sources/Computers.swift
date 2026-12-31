@@ -9,6 +9,8 @@ final class Computers {
         let ip: String?, host: String?
         /// Where you said to look for it on other networks.
         let address: String?
+        /// Whether it may run commands on this Mac.
+        let commands: Bool
     }
 
     private let core: Core
@@ -56,7 +58,7 @@ final class Computers {
     private func take(_ r: Result<JSON, Error>, checked: Bool = false) {
         guard case .success(let j) = r, let list = j["peers"] as? [JSON] else { return }
         let before = names
-        all = list.compactMap { p in (p["name"] as? String).map { One(name: $0, ip: p["addr"] as? String, host: p["host"] as? String, address: p["address"] as? String) } }
+        all = list.compactMap { p in (p["name"] as? String).map { One(name: $0, ip: p["addr"] as? String, host: p["host"] as? String, address: p["address"] as? String, commands: p["commands"] as? Bool ?? false) } }
         if checked {
             (status, elsewhere) = ([:], [:])
             for p in list where p["via"] as? String == "address" { if let n = p["name"] as? String { elsewhere[n] = p["at"] as? String } }

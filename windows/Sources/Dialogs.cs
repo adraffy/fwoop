@@ -342,7 +342,7 @@ namespace Fwoop
     /// <summary>For typing or pasting something to send.</summary>
     sealed class NoteWindow : Form
     {
-        public enum Kind { Note, Clipboard, Files }
+        public enum Kind { Note, Clipboard, Command, Files }
         public sealed class Item { public Kind Kind; public string Text; public string[] Files; }
 
         /// <summary>Enter sends, Shift+Enter adds a line, and pasting a picture or files attaches them.</summary>
@@ -364,7 +364,9 @@ namespace Fwoop
         public Clip Clip = new Clip();
         readonly Box box;
         readonly ComboBox who = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = Ui.Px(130) };
-        readonly RadioButton file = new RadioButton { Text = "As a file", AutoSize = true, Checked = true }, clipboard = new RadioButton { Text = "To clipboard", AutoSize = true };
+        readonly RadioButton file = new RadioButton { Text = "File", AutoSize = true, Checked = true }, clipboard = new RadioButton { Text = "Clipboard", AutoSize = true }, shell = new RadioButton { Text = "Shell", AutoSize = true };
+        readonly Button send = new Button { Text = "Send", AutoSize = true, MinimumSize = new Size(Ui.Px(84), Ui.Px(28)), Anchor = AnchorStyles.Right };
+        readonly ToolTip tips = new ToolTip();
         readonly Label hint = new Label { AutoEllipsis = true, Font = Ui.Font(8.5f), UseMnemonic = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
         string[] attached = new string[0];
         bool quietly;
@@ -384,10 +386,13 @@ namespace Fwoop
 
             // Often code, a command or a link. No limit on its length.
             box = new Box { Multiline = true, AcceptsReturn = true, ScrollBars = ScrollBars.Vertical, Font = Ui.Mono(10), Dock = DockStyle.Fill, MaxLength = 0, Send = Send, Attach = TryAttach };
-            var send = new Button { Text = "Send", AutoSize = true, MinimumSize = new Size(Ui.Px(84), Ui.Px(28)), Anchor = AnchorStyles.Right };
             send.Click += (s, e) => Send();
-            var bar = new TableLayoutPanel { ColumnCount = 5, RowCount = 1, AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
-            foreach (var c in new Control[] { file, clipboard, new Label { Width = 1 }, who, send })
+            tips.SetToolTip(file, "It arrives as a text file.");
+            tips.SetToolTip(clipboard, "It replaces what's on the clipboard there.");
+            tips.SetToolTip(shell, "It runs in a new terminal window there, if that computer allows it.");
+            shell.CheckedChanged += (s, e) => Explain();
+            var bar = new TableLayoutPanel { ColumnCount = 6, RowCount = 1, AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
+            foreach (var c in new Control[] { file, clipboard, shell, new Label { Width = 1 }, who, send })
             {
                 bar.ColumnStyles.Add(c is Label ? new ColumnStyle(SizeType.Percent, 100) : new ColumnStyle(SizeType.AutoSize));
                 c.Anchor = AnchorStyles.Left;
@@ -408,13 +413,28 @@ namespace Fwoop
         {
             box.Text = "";
             attached = new string[0];
-            file.Enabled = clipboard.Enabled = true;
-            hint.Text = "Enter sends. Shift+Enter adds a line.";
+            file.Enabled = clipboard.Enabled = shell.Enabled = true;
+            // Shell doesn't stay chosen, so the next thing you write isn't run by mistake.
+            if (Way == Kind.Command) Way = Kind.Note;
+            Explain();
+        }
+
+        /// <summary>Says what Enter does now.</summary>
+        void Explain()
+        {
+            send.Text = Way == Kind.Command ? "Run" : "Send";
+            hint.Text = Way == Kind.Command ? "Enter runs it there. Shift+Enter adds a line." : "Enter sends. Shift+Enter adds a line.";
         }
 
         public string Draft { get => box.Text.Replace("\r\n", "\n"); set => box.Text = value.Replace("\r\n", "\n").Replace("\n", "\r\n"); }
         public string Hint => hint.Text;
-        public bool ToClipboard { get => clipboard.Checked; set => (value ? clipboard : file).Checked = true; }
+        public string Does => send.Text;
+        /// <summary>Where what you wrote goes.</summary>
+        public Kind Way
+        {
+            get => shell.Checked ? Kind.Command : clipboard.Checked ? Kind.Clipboard : Kind.Note;
+            set => (value == Kind.Command ? shell : value == Kind.Clipboard ? clipboard : file).Checked = true;
+        }
         public string Chosen => who.SelectedItem as string;
 
         bool TryAttach()
@@ -427,7 +447,7 @@ namespace Fwoop
         {
             attached = files;
             file.Checked = true;
-            file.Enabled = clipboard.Enabled = false;
+            file.Enabled = clipboard.Enabled = shell.Enabled = false;
             hint.Text = "Ready to send: " + System.IO.Path.GetFileName(files[0].TrimEnd('\\')) + (files.Length == 1 ? "" : $" and {files.Length - 1} more");
         }
 
@@ -453,7 +473,7 @@ namespace Fwoop
 
         /// <summary>Puts back something that didn't send, so nothing you wrote is lost. Shows the window without taking you
         /// away from what you're doing now.</summary>
-        public void GiveBack(Item what, string name, string why = "Send failed. Enter tries again.")
+        public void GiveBack(Item what, string name, string why = null)
         {
             bool empty = box.Text == "" && attached.Length == 0;
             if (what.Kind == Kind.Files)
@@ -463,11 +483,12 @@ namespace Fwoop
             }
             else
             {
-                if (empty) ToClipboard = what.Kind == Kind.Clipboard;
+                // With something else already here, what isn't a command must never end up being run.
+                if (empty) Way = what.Kind; else if (Way == Kind.Command && what.Kind != Kind.Command) Way = Kind.Note;
                 Draft = box.Text == "" ? what.Text : what.Text + "\n\n" + Draft;
             }
             Choose(name);
-            hint.Text = why;
+            hint.Text = why ?? (what.Kind != Kind.Command ? "Send failed. Enter tries again." : Way == Kind.Command ? "It may not have run. Enter tries again." : "It may not have run.");
             hint.ForeColor = Theme.Dim;
             if (Visible) return;
             quietly = true;
@@ -481,7 +502,7 @@ namespace Fwoop
         {
             if (!(Chosen is string name)) return;
             var item = attached.Length > 0 ? new Item { Kind = Kind.Files, Files = attached }
-                : Draft.Trim() == "" ? null : new Item { Kind = ToClipboard ? Kind.Clipboard : Kind.Note, Text = Draft };
+                : Draft.Trim() == "" ? null : new Item { Kind = Way, Text = Draft };
             if (item == null) return;
             Reset();
             Hide();

@@ -17,14 +17,14 @@ use std::time::{Duration, Instant};
 
 const MAX_CONNECTIONS: usize = 32;
 
-/// The app's answer to "what's on the clipboard?"
+/// The app's answer to "what's on the clipboard?" or "please run this".
 #[derive(Deserialize, Default)]
 struct Clip {
     id: u64,
     #[serde(default)]
     files: Vec<PathBuf>,
     text: Option<String>,
-    /// Why the app couldn't read the clipboard, in words for the person asking.
+    /// Why the app couldn't do it, in words for the person asking.
     problem: Option<String>,
 }
 
@@ -140,23 +140,49 @@ impl App {
         all.get(&(key.into(), transfer.into())).filter(|(t, _)| t.elapsed() < REMEMBER).map(|(_, paths)| paths.clone())
     }
 
+    /// Asks the app for something, and waits for its answer. None if it takes too long.
+    fn ask(&self, mut question: Value) -> Result<Option<Clip>> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel();
+        self.waiting.lock().unwrap().insert(id, tx);
+        question["id"] = id.into();
+        emit(question);
+        let got = rx.recv_timeout(Duration::from_secs(30));
+        self.waiting.lock().unwrap().remove(&id);
+        match got {
+            Ok(Clip { problem: Some(p), .. }) => bail!("{p}"),
+            got => Ok(got.ok()),
+        }
+    }
+
     fn clipboard(&self, from: &str) -> Result<Payload> {
         if !self.attached {
             bail!("the Fwoop app isn't running there, so its clipboard can't be read");
         }
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::channel();
-        self.waiting.lock().unwrap().insert(id, tx);
-        emit(json!({"event": "clipboard_wanted", "id": id, "from": from}));
-        let got = rx.recv_timeout(Duration::from_secs(30));
-        self.waiting.lock().unwrap().remove(&id);
-        match got.map_err(|_| anyhow!("the app there didn't answer; it may be waiting for permission to read the clipboard"))? {
-            Clip { problem: Some(p), .. } => bail!("{p}"),
+        let got = self.ask(json!({"event": "clipboard_wanted", "from": from}))?;
+        match got.ok_or_else(|| anyhow!("the app there didn't answer; it may be waiting for permission to read the clipboard"))? {
             c if !c.files.is_empty() => Ok(Payload::Files(c.files)),
             Clip { text: Some(t), .. } if !t.is_empty() => Ok(Payload::Text(t)),
             _ => bail!("nothing to paste: the clipboard there is empty"),
         }
     }
+}
+
+/// Has the app run a command from another computer in a terminal, if that computer may do that. `allowed` comes from
+/// the paired list as it is now, so turning it off counts at once.
+fn run_command(app: &App, from: &str, allowed: bool, command: &str) -> Result<()> {
+    if !allowed {
+        app.say(json!({"event": "command_refused", "from": from}));
+        bail!("not allowed yet. Turn on Allow Shell Commands in its Fwoop menu");
+    }
+    if !app.attached {
+        bail!("the Fwoop app isn't running there, so it can't open a terminal");
+    }
+    if command.trim().is_empty() || command.contains('\0') || command.len() > wire::MAX_COMMAND {
+        bail!("that isn't a command");
+    }
+    let got = app.ask(json!({"event": "command", "from": from, "command": command}))?;
+    got.map(|_| ()).ok_or_else(|| anyhow!("the app there didn't answer, so it may or may not have run"))
 }
 
 pub fn run(home: Home, attached: bool) -> Result<()> {
@@ -333,6 +359,11 @@ fn answer(c: &mut (impl Conn + ?Sized), first: Msg, home: &Home, (from, key): (&
                     }
                 }
                 out.map(|_| ())
+            }
+            Msg::Run { command } => {
+                let allowed = home.peers()?.iter().any(|p| p.key == key && p.commands);
+                run_command(app, from, allowed, &command)?;
+                wire::send(c, &Msg::Done { names: vec![], already: 0 })
             }
             _ => bail!("unexpected request"),
         }

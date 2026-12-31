@@ -15,6 +15,8 @@ namespace Fwoop
             public string Ip, Host;
             /// <summary>Where you said to look for it on other networks.</summary>
             public string Address;
+            /// <summary>Whether it may run commands on this PC.</summary>
+            public bool Commands;
         }
 
         readonly Core core;
@@ -54,7 +56,7 @@ namespace Fwoop
             if (j == null) return;
             var before = Names.ToArray();
             var list = j.Parts("peers").Where(p => p.Text("name") != null).ToArray();
-            All = list.Select(p => new One { Name = p.Text("name"), Ip = p.Text("addr"), Host = p.Text("host"), Address = p.Text("address") }).ToArray();
+            All = list.Select(p => new One { Name = p.Text("name"), Ip = p.Text("addr"), Host = p.Text("host"), Address = p.Text("address"), Commands = p.Flag("commands") == true }).ToArray();
             if (isChecked)
             {
                 status = list.GroupBy(p => p.Text("name")).ToDictionary(g => g.Key, g => g.First().Text("via") != null ? Status.Reachable : Status.Away);

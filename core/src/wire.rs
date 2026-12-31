@@ -17,10 +17,12 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 pub trait Conn: Read + Write + Send {}
 impl<T: Read + Write + Send> Conn for T {}
 
-/// 2 and up can take a list. Copies from before that say nothing, which counts as 0.
-pub const VERSION: u32 = 2;
+/// 2 and up can take a list, and 3 and up a command. Copies from before lists say nothing, which counts as 0.
+pub const VERSION: u32 = 3;
 const MAX_MSG: usize = 1 << 20;
 pub const MAX_TEXT: u64 = 16 << 20;
+/// It has to fit in one message.
+pub const MAX_COMMAND: usize = 100_000;
 pub const CHUNK: usize = 256 << 10;
 
 /// One thing in a list.
@@ -77,6 +79,9 @@ pub enum Msg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         again: Option<String>,
     },
+    /// "Run this in a terminal." Only for a computer that's allowed to. The whole command is in here, so a dropped
+    /// connection can't leave half of one.
+    Run { command: String },
     /// Only after both sides have proved they know the one-time code.
     Pair {
         name: String,

@@ -227,7 +227,7 @@ let shownMenu = built()
 check("the active computer's actions come first, and it's checked", Array(shownMenu.dropFirst().prefix(5)) == ["Paste from", "Write…", "Send Files…", "✓MacBook  ●", "Windows PC   Blocked by macOS"], "\(shownMenu)")
 check("it only shows shortcuts that work from anywhere", menu.items.filter { !$0.keyEquivalent.isEmpty }.map { $0.keyEquivalent } == ["v", "n"])
 check("the green dot says Reachable to screen readers", menu.items.contains { $0.accessibilityLabel() == "MacBook, Reachable" && $0.toolTip == "Reachable" })
-check("another computer has the same actions, gray if it can't be reached", under("Windows PC") == ["-Paste from", "-Write…", "-Send Files…", "Make Active", "Forget…", "-Local network: not reached yet", "Add Address…"] && under("MacBook") == ["Forget…", "-Local network: Book.local (192.0.2.7)", "Add Address…"], "\(under("Windows PC")) \(under("MacBook"))")
+check("another computer has the same actions, gray if it can't be reached", under("Windows PC") == ["-Paste from", "-Write…", "-Send Files…", "Make Active", "Allow Shell Commands…", "Forget…", "-Local network: not reached yet", "Add Address…"] && under("MacBook") == ["Allow Shell Commands…", "Forget…", "-Local network: Book.local (192.0.2.7)", "Add Address…"], "\(under("Windows PC")) \(under("MacBook"))")
 let far = root.appendingPathComponent("far")
 try! "#!/bin/sh\necho '{\"peers\":[{\"name\":\"Old Mac\",\"why\":\"no answer\"},{\"name\":\"Server\",\"address\":\"server.example.com\",\"addr\":\"192.0.2.9:5000\",\"why\":\"no answer\"},{\"name\":\"Travel\",\"addr\":\"192.0.2.10\",\"via\":\"address\",\"at\":\"198.51.100.4\"}]}'\n".write(to: far, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: far.path)
@@ -299,10 +299,24 @@ try! "#!/bin/sh\necho '{\"event\":\"progress\",\"bytes\":5,\"total\":10,\"name\"
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cutOff.path)
 check("a send that stops halfway isn't called a success", run(Core(helper: cutOff), ["send"]).1 == "Fwoop stopped unexpectedly")
 // Pairing and forgetting outside the app, as the fwoop command does. The app hears about it from the core.
-final class SilentToast: Toast { var said: [String] = []; override func show(_ title: String, _ detail: String, files: [URL], problem: Bool, seconds: Double) { said.append(title) } }
+final class SilentToast: Toast { var said: [String] = [], details: [String] = []; override func show(_ title: String, _ detail: String, files: [URL], problem: Bool, seconds: Double, onClick: @escaping () -> Void) { said.append(title); details.append(detail) } }
+/// Runs what Terminal would, without opening a window or using your own shell's settings.
+final class FakeShell: Shell {
+    let home = root.appendingPathComponent("shell-home"); var opened: [URL] = [], output = "", mode = 0, problem: String?
+    override func open(_ file: URL, done: @escaping (String?) -> Void) {
+        opened.append(file); mode = (try? FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int) ?? 0
+        if let problem { return done(problem) }
+        try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try? "alias hi='echo an alias'\n".write(to: home.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
+        let p = Process(), out = Pipe(); p.executableURL = file; p.environment = ["HOME": home.path, "SHELL": "/bin/zsh", "PATH": "/usr/bin:/bin"]
+        p.standardInput = FileHandle.nullDevice; p.standardOutput = out; p.standardError = out
+        do { try p.run(); output = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); done(nil) } catch { done("\(error)") }
+    }
+}
+let shell = FakeShell()
 var heard2: [Sounds.Kind] = []
 let mine = computer("mine"), guest = computer("guest"), told = SilentToast()
-let watching = App(core: mine, settings: UserDefaults(suiteName: suite)!, tool: tool, toast: told, sounds: Sounds(settings: UserDefaults(suiteName: suite)!, player: { heard2.append($0) })), watchingMenu = NSMenu()
+let watching = App(core: mine, settings: UserDefaults(suiteName: suite)!, tool: tool, toast: told, sounds: Sounds(settings: UserDefaults(suiteName: suite)!, player: { heard2.append($0) }), shell: shell), watchingMenu = NSMenu()
 watching.icon = MenuIcon { _ in }
 var running = false, minePort = 0; mine.onEvent = { if $0["event"] as? String == "ready" { running = true; minePort = $0["port"] as? Int ?? 0 }; watching.handle($0) }
 mine.start(name: "Mine"); wait { running }
@@ -345,6 +359,27 @@ let kept = giveAddress(" 127.0.0.1:1 "); wait { farItems().contains { $0.title =
 check("one that doesn't answer is saved anyway, and its row is how to change it", kept == "Saved, but it doesn't work right now" && !changed.contains("Add Address…") && changed.last == "Address: 127.0.0.1:1", "\(kept ?? "-") \(changed)")
 let gone1 = giveAddress(""); wait { farItems().contains { $0.title == "Add Address…" } }
 check("and an address can be taken away", gone1 == "Address removed" && farItems().contains { $0.title == "Add Address…" }, "\(gone1 ?? "-") \(farItems().map(\.title))")
+
+// Commands from the other computer
+func allowing() -> NSMenuItem { farItems().first { $0.title.hasPrefix("Allow Shell") }! }
+func chooseAllowing() { let i = allowing(); NSApp.sendAction(i.action!, to: i.target, from: i) }
+var asking: [String] = [], answer = false; watching.confirmCommands = { asking.append($0); return answer }
+told.said = []; let refused1 = run(far2, ["send", "--shell", "--to", "Mine"], "touch ran"); wait { !told.said.isEmpty }
+check("a command isn't run until you allow it, and you hear about it", refused1.1.contains("Allow Shell Commands") && shell.opened.isEmpty && told.said == ["Far Mac tried to run a command"] && allowing().state == .off, "\(refused1) \(told.said)")
+chooseAllowing(); wait(0.3) { false }; let still1 = allowing().state
+check("allowing it asks first, and Cancel changes nothing", asking == ["Far Mac"] && still1 == .off && allowing().title.hasSuffix("…") && run(mine, ["commands", "Far Mac"]).0["on"] as? Bool == false)
+answer = true; chooseAllowing(); wait { allowing().state == .on }
+check("then it's checked", allowing().state == .on && allowing().title == "Allow Shell Commands" && told.said.last == "Far Mac can run commands here", "\(told.said)")
+let sounded = heard2.count, tricky = "# a note\nhi && echo \"it's $((6 * 7))\" 'héllo'\npwd"
+let ran = run(far2, ["send", "--shell", "--to", "Mine"], tricky); wait { told.said.last == "Command from Far Mac" }
+check("a command runs in your shell, in your home folder, with your settings", ran.0["event"] as? String == "running" && ["", "/private"].contains { shell.output == "From Far Mac:\n\n\(tricky)\n\nan alias\nit's 42 héllo\n\($0)\(shell.home.path)\n" }, "\(ran) \(shell.output)")
+check("a notice says what it was, and only you could read the file, which is gone", told.details.last == "# a note …" && heard2.count == sounded + 1 && shell.mode == 0o700 && !FileManager.default.fileExists(atPath: shell.opened[0].path), "\(told.details.last ?? "-") \(shell.mode)")
+shell.problem = "Terminal couldn't open there"; let unable = run(far2, ["send", "--shell", "--to", "Mine"], "pwd"); shell.problem = nil; wait(2) { !FileManager.default.fileExists(atPath: shell.opened[1].path) }
+check("if it can't start, both sides hear why, and the file is gone", unable.1 == "Mine: Terminal couldn't open there" && told.said.last == "Command Failed" && heard2.count == sounded + 1 && !FileManager.default.fileExists(atPath: shell.opened[1].path), "\(unable) \(told.said)")
+let odd = Shell.script("echo 'a'\\''b' \"$HOME\"", from: "It's $(whoami)'s `Mac`"); shell.open({ let f = root.appendingPathComponent("odd.command"); FileManager.default.createFile(atPath: f.path, contents: Data(odd.utf8), attributes: [.posixPermissions: 0o700]); return f }()) { _ in }
+check("a computer's name can't run anything", shell.output.hasPrefix("From It's $(whoami)'s `Mac`:\n") && shell.output.contains("\na'b \(shell.home.path)\n"), shell.output)
+chooseAllowing(); wait { allowing().state == .off }; let count1 = shell.opened.count, off1 = run(far2, ["send", "--shell", "--to", "Mine"], "pwd")
+check("turning it off needs no question, and counts at once", asking.count == 2 && allowing().state == .off && off1.1.contains("Allow Shell Commands") && shell.opened.count == count1, "\(off1)")
 far2.stop()
 
 // Sending to one that's away: it waits, and goes when that computer is back.
@@ -463,17 +498,26 @@ save(ToastView(title: "Send Failed", detail: "can't reach MacBook: not found on 
 save(ToastView(title: "Send Failed", detail: "can't reach MacBook: not found on this network", files: [], problem: true), "toast-error", dark: true)
 let writing = PastePane(); writing.names = { ["MacBook"] }; writing.refresh(selected: nil); writing.panel.alphaValue = 0
 var sent: PastePane.Item?; writing.onSend = { sent = $1 }
-func button(_ v: NSView) -> NSButton? { (v as? NSButton).flatMap { $0.title == "Send" ? $0 : nil } ?? v.subviews.lazy.compactMap(button).first }
+func button(_ v: NSView) -> NSButton? { (v as? NSButton).flatMap { ["Send", "Run"].contains($0.title) ? $0 : nil } ?? v.subviews.lazy.compactMap(button).first }
 writing.fill("a long note"); button(writing.panel.contentView!)?.performClick(nil)
 let emptied = writing.draft.isEmpty; if let sent { writing.giveBack(sent, for: "MacBook") }
 check("a note that didn't send comes back", emptied && writing.draft == "a long note" && writing.panel.isVisible)
 writing.fill("another"); if let sent { writing.giveBack(sent, for: "MacBook") }
-check("without losing what you've written since", writing.draft == "a long note\n\nanother"); writing.panel.close()
+check("without losing what you've written since", writing.draft == "a long note\n\nanother")
+func press(_ s: String, _ way: PastePane.Way) -> String { writing.fill(s); writing.way = way; let says = "\(button(writing.panel.contentView!)!.title): \(writing.says)"; button(writing.panel.contentView!)?.performClick(nil); return says }
+let asShell = press("brew upgrade", .shell); var command = ""; if case .command(let s)? = sent { command = s }
+check("with Shell chosen, it says Run, and what you wrote is run", asShell == "Run: Return runs it there. Shift-Return adds a line." && command == "brew upgrade", "\(asShell) \(command)")
+check("the next thing you write isn't run by mistake", writing.way == .file && button(writing.panel.contentView!)!.title == "Send" && writing.says.hasPrefix("Return sends"), "\(writing.way)")
+writing.giveBack(sent!, for: "MacBook"); let back = (writing.draft, writing.way, writing.says)
+check("a command that didn't run comes back, still as one", back.0 == "brew upgrade" && back.1 == .shell && back.2 == "It may not have run. Return tries again.", "\(back)")
+writing.giveBack(.note("Dear diary"), for: "MacBook"); let mixed = writing.way; writing.fill("a note I'm writing"); writing.way = .file; writing.giveBack(.command("ls"), for: "MacBook")
+check("but never together with something that isn't", mixed == .file && writing.way == .file && writing.draft == "ls\n\na note I'm writing", "\(mixed) \(writing.way)")
+let asClip = press("for the clipboard", .clipboard); check("Clipboard stays chosen", asClip.hasPrefix("Send: Return sends") && writing.way == .clipboard); writing.panel.close()
 let pane = PastePane(); pane.names = { ["Mac mini", "Windows PC"] }; pane.refresh(selected: "Windows PC")
 func box(_ v: NSView) -> PaneText? { (v as? PaneText) ?? v.subviews.lazy.compactMap(box).first }
 pane.fill("ssh me@book 'ls -la'\nmilk"); check("the note box uses a monospaced font", box(pane.panel.contentView!)?.font?.isFixedPitch == true)
  let v = pane.panel.contentView!; pane.panel.contentView = nil
-save(v, "pane", dark: false)
+save(v, "pane", dark: false); pane.fill("brew upgrade && brew cleanup"); pane.way = .shell; save(v, "pane-shell", dark: false)
 for (dark, name) in [(false, "menu-icons-light"), (true, "menu-icons-dark")] {
     let row = NSStackView(views: every.flatMap { look in
         [72.0, 18.0].map { size in

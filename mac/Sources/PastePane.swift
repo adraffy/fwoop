@@ -15,13 +15,16 @@ final class PaneText: NSTextView {
 }
 
 final class PastePane: NSObject {
-    enum Item { case note(String), clipboard(String), files([String]) }
+    enum Item { case note(String), clipboard(String), command(String), files([String]) }
+    /// Where text goes, in the order they're shown.
+    enum Way: Int { case file, clipboard, shell }
     var names: () -> [String] = { [] }
     var onSend: (String, Item) -> Void = { _, _ in }
     private(set) var panel: NSPanel!
     private let text = PaneText(frame: NSRect(x: 0, y: 0, width: 420, height: 180))
     private let who = NSPopUpButton()
-    private let how = NSSegmentedControl(labels: ["As a file", "To clipboard"], trackingMode: .selectOne, target: nil, action: nil)
+    private let how = NSSegmentedControl(labels: ["File", "Clipboard", "Shell"], trackingMode: .selectOne, target: nil, action: nil)
+    private let button = NSButton(title: "Send", target: nil, action: nil)
     private let hint = NSTextField(labelWithString: "")
     private var attached: [String] = []
 
@@ -49,12 +52,13 @@ final class PastePane: NSObject {
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
 
-        how.selectedSegment = 0
+        for (n, tip) in ["It arrives as a text file.", "It replaces what's on the clipboard there.", "It runs in a new Terminal window there, if that computer allows it."].enumerated() { how.setToolTip(tip, forSegment: n) }
+        (how.target, how.action) = (self, #selector(explain))
         hint.textColor = .secondaryLabelColor
         hint.font = .systemFont(ofSize: 11)
         hint.lineBreakMode = .byTruncatingMiddle
         hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let button = NSButton(title: "Send", target: self, action: #selector(send))
+        (button.target, button.action) = (self, #selector(send))
         button.bezelColor = .controlAccentColor
         let bar = NSStackView(views: [how, NSView(), who, button])
         let all = NSStackView(views: [scroll, hint, bar])
@@ -71,16 +75,28 @@ final class PastePane: NSObject {
         reset()
     }
 
+    var way: Way {
+        get { Way(rawValue: how.selectedSegment) ?? .file }
+        set { how.selectedSegment = newValue.rawValue; explain() }
+    }
+
     private func reset() {
         text.string = ""
         attached = []
         how.isEnabled = true
-        hint.stringValue = "Return sends. Shift-Return adds a line."
+        // Shell doesn't stay chosen, so the next thing you write isn't run by mistake.
+        way = way == .clipboard ? .clipboard : .file
+    }
+
+    /// Says what Return does now.
+    @objc private func explain() {
+        button.title = way == .shell ? "Run" : "Send"
+        hint.stringValue = way == .shell ? "Return runs it there. Shift-Return adds a line." : "Return sends. Shift-Return adds a line."
     }
 
     func attach(_ files: [String]) {
         attached = files
-        how.selectedSegment = 0
+        way = .file
         how.isEnabled = false
         let first = (files[0] as NSString).lastPathComponent
         hint.stringValue = files.count == 1 ? "Ready to send: \(first)" : "Ready to send: \(first) and \(files.count - 1) more"
@@ -103,17 +119,26 @@ final class PastePane: NSObject {
 
     func fill(_ s: String) { text.string = s }
     var draft: String { text.string }
+    var says: String { hint.stringValue }
 
     /// Puts back something that didn't send, so nothing you wrote is lost. Shows the window without
     /// taking you away from what you're doing now.
-    func giveBack(_ what: Item, for name: String, why: String = "Send failed. Return tries again.") {
+    func giveBack(_ what: Item, for name: String, why: String? = nil) {
+        var why = why ?? "Send failed. Return tries again."
+        func put(_ s: String, _ from: Way) {
+            // With something else already here, what isn't a command must never end up being run.
+            if text.string.isEmpty, attached.isEmpty { way = from } else if way == .shell, from != .shell { way = .file }
+            text.string = text.string.isEmpty ? s : s + "\n\n" + text.string
+        }
         switch what {
         case .files(let f):
             guard attached.isEmpty, text.string.isEmpty else { return }
             attach(f)
-        case .note(let s), .clipboard(let s):
-            if text.string.isEmpty, attached.isEmpty { if case .clipboard = what { how.selectedSegment = 1 } else { how.selectedSegment = 0 } }
-            text.string = text.string.isEmpty ? s : s + "\n\n" + text.string
+        case .note(let s): put(s, .file)
+        case .clipboard(let s): put(s, .clipboard)
+        case .command(let s):
+            put(s, .shell)
+            why = way == .shell ? "It may not have run. Return tries again." : "It may not have run."
         }
         if who.itemTitles.contains(name) { who.selectItem(withTitle: name) }
         hint.stringValue = why
@@ -126,7 +151,7 @@ final class PastePane: NSObject {
         if !attached.isEmpty {
             onSend(name, .files(attached))
         } else if !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            onSend(name, how.selectedSegment == 0 ? .note(s) : .clipboard(s))
+            onSend(name, way == .file ? .note(s) : way == .clipboard ? .clipboard(s) : .command(s))
         } else { return }
         reset()
         panel.close()
