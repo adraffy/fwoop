@@ -429,11 +429,11 @@ namespace Fwoop
             Settle(); give("Groceries\nmilk"); var groceries = Path.Combine(folder, "Groceries.txt");
             Win.Press((ushort)Keys.LWin, (ushort)Keys.Menu, (ushort)Keys.V);
             Check("the shortcut saves text there as a file, and it's on the clipboard too", Wait(20, () => toast.Last == "Groceries.txt") && toast.Details.Last() == "It's on your clipboard too." && File.ReadAllText(groceries) == "Groceries\nmilk" && (string)kept.Now["text"] == "Groceries\nmilk", toast.Last + ": " + toast.Details.Last());
-            void Writable(bool yes) { using (var p = Process.Start(new ProcessStartInfo("icacls", "\"" + folder + "\" " + (yes ? "/remove:d *S-1-1-0" : "/deny *S-1-1-0:(W)")) { UseShellExecute = false, CreateNoWindow = true })) p.WaitForExit(); }
+            void Writable(bool yes) { using (var p = Process.Start(new ProcessStartInfo("icacls", "\"" + folder + "\" " + (yes ? "/remove:d *S-1-1-0" : "/deny *S-1-1-0:(WD,AD)")) { UseShellExecute = false, CreateNoWindow = true })) p.WaitForExit(); }
             Settle(); give("No room"); Writable(false);
             Win.Press((ushort)Keys.LWin, (ushort)Keys.Menu, (ushort)Keys.V);
-            Check("if that folder can't be written to, it's on the clipboard, and says why", Wait(20, () => toast.Last == "Couldn't save it here") && toast.Details.Last().Contains("can't save to") && (string)kept.Now["text"] == "No room" && Directory.GetFileSystemEntries(folder).Length == 3, toast.Last + ": " + toast.Details.Last());
-            Writable(true);
+            bool toldWhy = Wait(20, () => toast.Last == "Couldn't save it here"); Writable(true);
+            Check("if that folder can't be written to, it's on the clipboard, and says why", toldWhy && toast.Details.Last().Contains("can't save to") && (string)kept.Now["text"] == "No room" && Directory.GetFileSystemEntries(folder).Length == 3, toast.Last + ": " + toast.Details.Last());
             // Then it selects them there. Dragging before that would take those along instead.
             Wait(10, () => { app.Fill(); return Titles(app.Menu.Items)[0] == "Paste from"; }); Pause(0.5);
             Shoot("explorer");
