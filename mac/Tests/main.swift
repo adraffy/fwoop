@@ -368,7 +368,7 @@ told.said = []; let refused1 = run(far2, ["send", "--shell", "--to", "Mine"], "t
 check("a command isn't run until you allow it, and you hear about it", refused1.1.contains("Allow Shell Commands") && shell.opened.isEmpty && told.said == ["Far Mac tried to run a command"] && allowing().state == .off, "\(refused1) \(told.said)")
 chooseAllowing(); wait(0.3) { false }; let still1 = allowing().state
 check("allowing it asks first, and Cancel changes nothing", asking == ["Far Mac"] && still1 == .off && allowing().title.hasSuffix("…") && run(mine, ["commands", "Far Mac"]).0["on"] as? Bool == false)
-answer = true; chooseAllowing(); wait { allowing().state == .on }
+answer = true; chooseAllowing(); wait { allowing().state == .on && told.said.last == "Far Mac can run commands here" }
 check("then it's checked", allowing().state == .on && allowing().title == "Allow Shell Commands" && told.said.last == "Far Mac can run commands here", "\(told.said)")
 let sounded = heard2.count, tricky = "# a note\nhi && echo \"it's $((6 * 7))\" 'héllo'\npwd"
 let ran = run(far2, ["send", "--shell", "--to", "Mine"], tricky); wait { told.said.last == "Command from Far Mac" }
@@ -378,7 +378,7 @@ shell.problem = "Terminal couldn't open there"; let unable = run(far2, ["send", 
 check("if it can't start, both sides hear why, and the file is gone", unable.1 == "Mine: Terminal couldn't open there" && told.said.last == "Command Failed" && heard2.count == sounded + 1 && !FileManager.default.fileExists(atPath: shell.opened[1].path), "\(unable) \(told.said)")
 let odd = Shell.script("echo 'a'\\''b' \"$HOME\"", from: "It's $(whoami)'s `Mac`"); shell.open({ let f = root.appendingPathComponent("odd.command"); FileManager.default.createFile(atPath: f.path, contents: Data(odd.utf8), attributes: [.posixPermissions: 0o700]); return f }()) { _ in }
 check("a computer's name can't run anything", shell.output.hasPrefix("From It's $(whoami)'s `Mac`:\n") && shell.output.contains("\na'b \(shell.home.path)\n"), shell.output)
-chooseAllowing(); wait { allowing().state == .off }; let count1 = shell.opened.count, off1 = run(far2, ["send", "--shell", "--to", "Mine"], "pwd")
+chooseAllowing(); wait { allowing().state == .off && told.said.last == "Far Mac can't run commands here now" }; let count1 = shell.opened.count, off1 = run(far2, ["send", "--shell", "--to", "Mine"], "pwd")
 check("turning it off needs no question, and counts at once", asking.count == 2 && allowing().state == .off && off1.1.contains("Allow Shell Commands") && shell.opened.count == count1, "\(off1)")
 far2.stop()
 
