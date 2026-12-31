@@ -25,6 +25,7 @@ for how people use it.
   - `Tiles.swift`: the drop zone, with a tile for each computer
   - `Sounds.swift`: plays the fwoop. `mac/Sounds/make.py` makes the two sound files; run it after changing it.
   - `Updates.swift`: asks GitHub for the newest version when someone chooses Check for Updates
+  - `Shell.swift`: opens a Terminal window for a command from another computer
   - `CommandLineTool.swift`: links `fwoop` into a folder on the path
   - `AutoPaste.swift`: presses ⌘V after a paste arrives, when the Accessibility permission allows it
   - `MenuIcon.swift`: draws the menu bar icon in code: not paired, paired, moving and problem
@@ -39,6 +40,7 @@ for how people use it.
   - `Moves.cs`, `Computers.cs`, `DropZone.cs`, `TrayIcon.cs`: as on the Mac
   - `Explorer.cs`: the folder someone is looking at, and pressing Ctrl+V where a paste was asked for
   - `Toast.cs`: its own notifications, because a file can't be dragged out of Windows' own
+  - `Shell.cs`: opens a PowerShell window for a command from another computer
   - `Win.cs`, `Ui.cs`, `Theme.cs`: calls to Windows, timers and shortcuts, and light and dark mode
   - `Tests/Tests.cs`: the app's code against the real core. At GitHub it also uses the real clipboard, keyboard and Explorer.
 - `tests/`: end-to-end tests. `run.py` works on a Mac and on Windows.
@@ -50,7 +52,7 @@ for how people use it.
 mac/build.sh                     # builds the core and mac/build/Fwoop.app
 (cd core && cargo test --release)
 tests/run.py                     # finding, addresses, transfers, security and speed; needs a built core
-tests/run.py lan                 # one part: pair, lan, address, many, later or speed
+tests/run.py lan                 # one part: pair, lan, address, many, later, shell or speed
 tests/app.sh                     # the Mac app's code against the real core
 tests/app.sh some/folder         # also saves pictures of its windows
 (cd core && cargo check --target x86_64-pc-windows-gnu)   # keep Windows compiling
@@ -92,6 +94,9 @@ Run all of these after changing `core/`, and check that GitHub's Mac and Windows
   else. A computer that wakes says hello to the others, so nobody has to keep asking. Written notes always come back if they
   can't go or are cancelled.
 - **Copying sends nothing.** Content leaves a computer only when someone sends it, or pastes it or peeks at it elsewhere.
+- **A command runs at most once, now or never.** It's a single message, so half of one can't run. It's never retried,
+  because a lost answer doesn't say whether it ran, and it never waits for a computer that's away. It always runs in a
+  window that says who it's from. **Shell** doesn't stay chosen, and text that wasn't written as a command never ends up as one.
 - **`fwoop paste` prints exactly the text**, with nothing added, because it may be piped somewhere. Only in a terminal does it end
   with a newline. `fwoop peek` hangs up after the list, which always comes before any file.
 - **No accept dialogs between paired computers.** Pairing is the permission.
@@ -121,6 +126,10 @@ Run all of these after changing `core/`, and check that GitHub's Mac and Windows
 - A computer is its public key. IP addresses and names are only hints and must never grant access.
 - Unpaired callers get no answer, not even an error. While a code is showing, someone who might have it gets one step of
   the handshake, and each wrong try counts.
+- Running commands is off for each paired computer until someone turns it on at the computer that will run them, and it only
+  works one way. The core checks that, by key, for each command. Nothing another computer sends may turn it on.
+- A command, and the name of the computer it's from, must never become part of the script around it. Quote them for the
+  shell on a Mac, and read them from a file in PowerShell, where curly quotes end a string too.
 - Never put names, keys or content in network searches. That's why a computer's `.local` name is only shown and never
   looked up. An address someone typed is their choice.
 - Only remember where a computer is after checking its key. For one that connected here, that means after its first
@@ -142,6 +151,8 @@ Run all of these after changing `core/`, and check that GitHub's Mac and Windows
   `FWOOP_FIND_PORT`, use a private named pasteboard and a stand-in for the sounds. Computers with different
   `FWOOP_FIND_PORT`s can't find each other, which stands in for different networks.
 - Give `App` its own `Updates` when a test chooses Check for Updates. Tests never contact GitHub or open a browser.
+- Give `App` its own `Shell` when a test runs a command, with a home folder of its own, so no window opens and your shell's
+  settings aren't used. Only GitHub's Windows run opens a real one.
 - `FWOOP_TRASH` is a folder to use in place of the Trash. Always set it when a test replaces files.
 - `FWOOP_CODE_SECONDS` makes pairing codes run out sooner, never later. `FWOOP_RETRY_SECONDS` does the same for
   reconnecting, `FWOOP_KEEP_SECONDS` for keeping interrupted transfers and what's waiting, and `FWOOP_LATER_SECONDS` for how
@@ -184,6 +195,7 @@ Run all of these after changing `core/`, and check that GitHub's Mac and Windows
 - The Windows app passes its tests at GitHub, but nobody has used it on a real PC, where the firewall asks before letting it
   receive. It hasn't been tried with several screens or sizes other than 100%, and it expects Downloads to be in its usual
   place. It isn't signed, isn't in a release, and doesn't put `fwoop` on the path.
+- A command's output stays in the window over there. Nothing sends it back.
 - Nothing wakes a sleeping computer: things only wait for it. There's no picker for 3 or more.
 - No direct Mac-to-Mac Wi-Fi, for networks that keep devices apart.
 - No independent security review.

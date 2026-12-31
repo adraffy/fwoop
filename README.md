@@ -33,7 +33,8 @@ permission. For the command line, use `cli\fwoop.exe` in the same folder.
 |---|---|
 | Copy on one Mac, press Control-Option-V on the other | Files land in the Finder folder you're looking at. In other apps, it's pasted where you're typing. |
 | Drag files to the drop zone at the screen edge | They arrive in Downloads. Change that with **Change Folder**, and move the zone with **Drop Zone**. |
-| Press Control-Option-N | Type or paste a note or picture. It arrives as a file. |
+| Press Control-Option-N | Type or paste a note or picture. It arrives as a file. With **Clipboard** chosen, it goes on the other clipboard. |
+| Press Control-Option-N and choose **Shell** | What you type runs in a terminal on the other computer, once you've [allowed it there](#run-commands-on-another-computer). |
 
 Nothing you have is lost. An exact copy of something that's already there isn't added again. Anything else with the
 same name gets a number, like `report 2.pdf`. If you'd rather have the new one take its place, turn on
@@ -76,6 +77,17 @@ If macOS won't let Fwoop use Downloads, files go to a `Fwoop` folder in your hom
 
 To see if there's a newer version, choose **Check for Updates**, which also shows the one you have. If there is one, it offers to open the download page.
 
+## Run commands on another computer
+No computer can do this until you allow it. On the one that should run the commands, open the submenu of the computer they'll come
+from and choose **Allow Shell Commands**. That lets whoever is using that computer do anything you can do on this one, so
+only allow a computer that nobody else uses. It works in one direction, and you can turn it off in the same place.
+
+Then choose **Write** on the other computer, choose **Shell**, and type a command. It opens a new Terminal window, or
+PowerShell on Windows, runs right away and leaves the window open. The output stays there and isn't sent back. A command
+never waits for a computer that's away. If the connection drops, Fwoop doesn't try again, because it may already have run.
+
+Both computers need a version after 0.1.4.
+
 ## Command line
 Choose **Install Command Line Tool** to use `fwoop` in Terminal, with the same paired computers as the app:
 
@@ -87,6 +99,7 @@ fwoop paste                       # what's on the other computer's clipboard, in
 fwoop paste --text | wc -w        # only text, and it fails if there isn't any
 fwoop peek                        # what's there, and how big, without fetching any files
 echo "hello" | fwoop send --text  # typed or piped text, as a file
+echo "ls" | fwoop send --shell    # run it in a terminal there, if that computer allows it
 fwoop peers --check               # who's reachable, and where
 fwoop address macbook NAME        # where to find it on other networks
 ```
@@ -123,6 +136,8 @@ If you had to choose a different port, add it to the address, like `home.example
 - Fwoop contacts the internet only when you choose **Check for Updates**, which asks GitHub for the newest version. It
   never checks by itself.
 - Paired computers can read your clipboard and send you files without asking. Only pair your own.
+- A computer you allow to run commands can do anything you can. This is off for every computer until you turn it on, and off
+  again if you forget that computer and pair it once more.
 - When a paired computer sends something, it learns which of those files are already in your folder for received files.
 - Nobody has independently reviewed this code.
 
