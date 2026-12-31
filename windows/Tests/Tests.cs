@@ -384,7 +384,7 @@ namespace Fwoop
             updates.Answer = () => throw new WebException("The remote name could not be resolved"); app.Fill(); Find(app.Menu.Items, "Check for").PerformClick();
             Check("and not being able to ask is explained", Wait(5, () => toast.Last == "Couldn't check for updates"), toast.Last);
 
-            if (Real) OnlyAtGitHub(app, mine, other, settings, toast, theirs, otherInbox, g => give = g);
+            if (Real) OnlyAtGitHub(app, mine, other, settings, toast, theirs, otherInbox, g => give = g, clip);
 
             app.Confirm = (title, text, ok) => true; app.Fill(); Find(Find(app.Menu.Items, "MacBook").DropDownItems, "Forget").PerformClick();
             Check("forgetting it makes the icon striped again", Wait(20, () => app.Icon.Now == TrayIcon.Look.Alone && Menu()[0] == "-Not Paired Yet"), Menu()[0]);
@@ -392,7 +392,7 @@ namespace Fwoop
         }
 
         /// <summary>The parts that use the real screen, keyboard, pointer, clipboard and Explorer.</summary>
-        static void OnlyAtGitHub(App app, Core mine, Core other, Settings settings, QuietToast toast, string theirs, string otherInbox, Action<object> give)
+        static void OnlyAtGitHub(App app, Core mine, Core other, Settings settings, QuietToast toast, string theirs, string otherInbox, Action<object> give, PretendClip kept)
         {
             // Pictures
             var real = new Toast();
@@ -424,6 +424,16 @@ namespace Fwoop
             give(new[] { theirs });
             Win.Press((ushort)Keys.LWin, (ushort)Keys.Menu, (ushort)Keys.V);
             Check("the shortcut pastes files into that folder", Wait(20, () => File.Exists(Path.Combine(folder, "from there.txt"))), toast.Last);
+            // Text has nowhere to go in Explorer, so it becomes a file.
+            void Settle() { Wait(10, () => { app.Fill(); return Titles(app.Menu.Items)[0] == "Paste from"; }); Pause(1); Win.SetForegroundWindow(window); Pause(0.3); }
+            Settle(); give("Groceries\nmilk"); var groceries = Path.Combine(folder, "Groceries.txt");
+            Win.Press((ushort)Keys.LWin, (ushort)Keys.Menu, (ushort)Keys.V);
+            Check("the shortcut saves text there as a file, and it's on the clipboard too", Wait(20, () => toast.Last == "Groceries.txt") && toast.Details.Last() == "It's on your clipboard too." && File.ReadAllText(groceries) == "Groceries\nmilk" && (string)kept.Now["text"] == "Groceries\nmilk", toast.Last + ": " + toast.Details.Last());
+            void Writable(bool yes) { using (var p = Process.Start(new ProcessStartInfo("icacls", "\"" + folder + "\" " + (yes ? "/remove:d *S-1-1-0" : "/deny *S-1-1-0:(W)")) { UseShellExecute = false, CreateNoWindow = true })) p.WaitForExit(); }
+            Settle(); give("No room"); Writable(false);
+            Win.Press((ushort)Keys.LWin, (ushort)Keys.Menu, (ushort)Keys.V);
+            Check("if that folder can't be written to, it's on the clipboard, and says why", Wait(20, () => toast.Last == "Couldn't save it here") && toast.Details.Last().Contains("can't save to") && (string)kept.Now["text"] == "No room" && Directory.GetFileSystemEntries(folder).Length == 3, toast.Last + ": " + toast.Details.Last());
+            Writable(true);
             // Then it selects them there. Dragging before that would take those along instead.
             Wait(10, () => { app.Fill(); return Titles(app.Menu.Items)[0] == "Paste from"; }); Pause(0.5);
             Shoot("explorer");

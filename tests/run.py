@@ -317,6 +317,25 @@ try:
         check("copy there, paste here: text", a.json("paste", here).get("text") == "héllo")
         there = lambda: sorted(p.name for p in here.rglob("*")); was = there(); r = a.run("paste", "--text", cwd=here)
         check("paste --text prints exactly the text", (r.returncode, r.stdout, r.stderr) == (0, "héllo", ""), str(r)[-200:])
+        # Saved as a file too, for pasting into Finder or Explorer.
+        there2 = T / "there2"; there2.mkdir(); held = lambda: {p.name: p.read_bytes().decode() for p in there2.iterdir()}
+        def saved(text, *more): b.clip = {"text": text}; return a.json("paste", "--file", *more, there2)
+        r = saved("Groceries: \n\nmilk\n"); check("paste --file saves text, named after its first line", r["text"] == "Groceries: \n\nmilk\n" and [pathlib.Path(p).name for p in r["paths"]] == ["Groceries.txt"] and r["why"] is None and held() == {"Groceries.txt": "Groceries: \n\nmilk\n"}, f"{r} {held()}")
+        r = saved("Groceries: \n\nmilk\n"); check("the same text isn't added twice", r["already"] == 1 and len(r["paths"]) == 1 and len(held()) == 1, f"{r} {held()}")
+        r = saved("Groceries\neggs"); check("and different text gets a number", r["already"] == r["replaced"] == 0 and held() == {"Groceries.txt": "Groceries: \n\nmilk\n", "Groceries 2.txt": "Groceries\neggs"}, f"{r} {held()}")
+        a.run("replace", "on"); r = saved("Groceries\nham"); a.run("replace", "off")
+        check("replacing works for it too", r["replaced"] == 1 and held()["Groceries.txt"] == "Groceries\nham" and (a.trash / "Groceries.txt").read_bytes() == b"Groceries: \n\nmilk\n", f"{r} {held()}")
+        for f in there2.iterdir(): f.unlink()
+        for text in ("../../up", "/etc/passwd", "con", "\n \n", "...", "C:\\x\x1b[0m"): saved(text)
+        check("no text can choose a place outside the folder, or a name that won't work", sorted(held().values()) == sorted(["../../up", "/etc/passwd", "con", "\n \n", "...", "C:\\x\x1b[0m"]) and all(n.endswith(".txt") and n[0] not in ". " and "\x1b" not in n for n in held()), str(held()))
+        for f in there2.iterdir(): f.unlink()
+        b.clip = {"text": "Hello there"}; r = a.run("paste", "--file", cwd=there2); check("it says where it went, not what it was", r.returncode == 0 and "Hello there.txt" in r.stdout and "1 file(s), 11 bytes" in r.stdout and len(held()) == 1, str(r)[-300:])
+        b.clip = {"files": [str(src / "one.txt")]}; r = a.json("paste", "--file", there2); check("files arrive as usual", sorted(held()) == ["Hello there.txt", "one.txt"] and r["text"] is None, str(r)[:200])
+        n = len(held()); no_writing(there2, True); r = saved("No room"); b.clip = {"text": "No room"}; r2 = a.run("paste", "--file", there2); no_writing(there2, False)
+        check("if it can't be saved, the text still arrives, with the reason", r["event"] == "pasted" and r["text"] == "No room" and r["paths"] == [] and "can't save to" in r["why"], str(r))
+        check("in a terminal that's an error, and nothing is left behind", r2.returncode == 1 and "can't save to" in r2.stderr and len(held()) == n, f"{r2} {held()}")
+        r = a.run("paste", "--file", "--text", there2); check("printing it and saving it are different things", r.returncode == 1 and "choose" in r.stderr, r.stderr)
+        b.clip = {"text": "héllo"}
         if not WINDOWS:
             import pty
             def shown(text): # What a terminal gets.

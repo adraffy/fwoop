@@ -280,27 +280,28 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
 
     private func paste(from name: String?) {
         guard let name else { return toast.show("No computers yet", "Pair one from the Fwoop menu.") }
-        let start = AutoPaste.Start(), folder = finderFolder()
+        let start = AutoPaste.Start(), folder = folderInFront()
         let landing = folder ?? FileManager.default.temporaryDirectory.appendingPathComponent("Fwoop-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: landing, withIntermediateDirectories: true)
         let move = moves.start("Pasting from \(name)")
-        core.run(["paste", "--from", name, landing.path], event: { [weak self] in self?.moves.update(move, $0) }) { [weak self] r in
+        // Finder has nowhere to put text, so there it becomes a file.
+        core.run(["paste", "--from", name] + (folder == nil ? [] : ["--file"]) + ["--", landing.path], event: { [weak self] in self?.moves.update(move, $0) }) { [weak self] r in
             guard let self else { return }
             self.moves.end(move)
             switch r {
             case .success(let j):
                 self.sounds.play(.receive)
-                if let text = j["text"] as? String {
-                    Clipboard.write(text: text)
-                    return self.pasteHere(from: name, start)
-                }
-                let files = (j["paths"] as? [String] ?? []).map { URL(fileURLWithPath: $0) }
-                if folder != nil {
-                    NSWorkspace.shared.activateFileViewerSelecting(files)
-                    if let first = files.first, let say = App.about(j, count: files.count) { self.toast.show(App.title(first, of: files.count), say, files: files) }
+                let text = j["text"] as? String, files = (j["paths"] as? [String] ?? []).map { URL(fileURLWithPath: $0) }
+                if let text { Clipboard.write(text: text, to: self.board) }
+                if folder != nil, let first = files.first {
+                    self.showInFinder(files)
+                    let say = [App.about(j, count: files.count), text == nil ? nil : "It's on your clipboard too."].compactMap { $0 }
+                    if !say.isEmpty { self.toast.show(App.title(first, of: files.count), say.joined(separator: " "), files: files) }
                     return
                 }
-                Clipboard.write(files: files)
+                if let why = j["why"] as? String { return self.toast.show("Couldn't save it here", "It's on your clipboard instead. The reason: \(why).", problem: true, seconds: 10) }
+                if text != nil { return self.pasteHere(from: name, start) }
+                Clipboard.write(files: files, to: self.board)
                 self.pasteHere(from: name, start, files: files)
             case .failure(let e):
                 self.toast.show("Paste Failed", e.localizedDescription, problem: true)
@@ -321,12 +322,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         }
     }
 
-    /// The folder you're looking at, when Finder is in front.
-    private func finderFolder() -> URL? {
+    /// The folder you're looking at, when Finder is in front. Tests replace this, and the two after it.
+    var folderInFront: () -> URL? = {
         guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder" else { return nil }
         let script = NSAppleScript(source: "tell application \"Finder\" to POSIX path of (insertion location as alias)")
         return script?.executeAndReturnError(nil).stringValue.map { URL(fileURLWithPath: $0) }
     }
+    var showInFinder: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
+    var board = NSPasteboard.general
 
     private func write(to name: String?) {
         guard let name else { return toast.show("No computers yet", "Pair one from the Fwoop menu.") }

@@ -31,7 +31,7 @@ permission. For the command line, use `cli\fwoop.exe` in the same folder.
 ## Use
 | Do this | Result |
 |---|---|
-| Copy on one Mac, press Control-Option-V on the other | Files land in the Finder folder you're looking at. In other apps, it's pasted where you're typing. |
+| Copy on one Mac, press Control-Option-V on the other | Files land in the Finder folder you're looking at. Text becomes a text file there, and goes on your clipboard too. In other apps, it's pasted where you're typing. |
 | Drag files to the drop zone at the screen edge | They arrive in Downloads. Change that with **Change Folder**, and move the zone with **Drop Zone**. |
 | Press Control-Option-N | Type or paste a note or picture. It arrives as a file. With **Clipboard** chosen, it goes on the other clipboard. |
 | Press Control-Option-N and choose **Shell** | What you type runs in a terminal on the other computer, once you've [allowed it there](#run-commands-on-another-computer). |
@@ -97,6 +97,7 @@ fwoop send --wait report.pdf      # if the other computer is asleep, send it whe
 fwoop waiting                     # what's still waiting, and how to cancel it
 fwoop paste                       # what's on the other computer's clipboard, into this folder
 fwoop paste --text | wc -w        # only text, and it fails if there isn't any
+fwoop paste --file                # save text as a file too, named after its first line
 fwoop peek                        # what's there, and how big, without fetching any files
 echo "hello" | fwoop send --text  # typed or piped text, as a file
 echo "ls" | fwoop send --shell    # run it in a terminal there, if that computer allows it

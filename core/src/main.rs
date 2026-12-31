@@ -34,6 +34,7 @@ const HELP: &str = "fwoop: send files, folders and text straight to your other c
   fwoop waiting [cancel ID|all]    list what's waiting for a computer that's away, or don't send it after all
   fwoop paste [FOLDER]             fetch what's on the other computer's clipboard
   fwoop paste --text               print the text on it, or fail if it isn't text
+  fwoop paste --file [FOLDER]      fetch it, and save text as a file too
   fwoop peek                       show what's on it, without fetching any files
 
   fwoop peers [--check]            list paired computers, and whether they answer
@@ -58,6 +59,7 @@ struct Args {
     words: Vec<String>,
     json: bool,
     text: bool,
+    file: bool,
     clipboard: bool,
     shell: bool,
     check: bool,
@@ -70,7 +72,7 @@ struct Args {
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args> {
     let mut a = Args {
-        words: vec![], json: false, text: false, clipboard: false, shell: false, check: false, app: false, wait: false,
+        words: vec![], json: false, text: false, file: false, clipboard: false, shell: false, check: false, app: false, wait: false,
         to: None, name: None, at: None,
     };
     while let Some(w) = it.next() {
@@ -78,6 +80,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args> {
         match w.as_str() {
             "--json" => a.json = true,
             "--text" => a.text = true,
+            "--file" => a.file = true,
             "--clipboard" => a.clipboard = true,
             "--shell" => a.shell = true,
             "--check" => a.check = true,
@@ -115,7 +118,7 @@ fn note_name(text: &str) -> String {
         .take(40)
         .collect();
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let s = s.trim_matches('.').trim();
+    let s = s.trim_matches(|c| c == '.' || c == ' '); // A dot in front would hide it.
     format!("{}.txt", if s.is_empty() { "Note" } else { s })
 }
 
@@ -254,6 +257,9 @@ fn waiting(home: &Home, a: &Args) -> Result<()> {
 
 fn paste(home: &Home, a: &Args) -> Result<()> {
     let peer = home.pick(a.to.as_deref())?;
+    if a.text && a.file {
+        bail!("choose --text to print the text, or --file to save it");
+    }
     let dest = match a.words.get(1) {
         Some(_) if a.text => bail!("--text prints the text, so it doesn't take a folder"),
         Some(folder) => PathBuf::from(folder),
@@ -264,7 +270,7 @@ fn paste(home: &Home, a: &Args) -> Result<()> {
         bail!("{} isn't a folder", dest.display());
     }
     let (replace, mut retry) = (home.settings()?.replace, Retry::new(teller(a.json)));
-    let (got, route) = loop {
+    let (mut got, route) = loop {
         let (mut c, how) = match reach(home, &peer) {
             Ok(c) => c,
             Err(e) if retry.tries > 0 && retry.again(&e) => continue,
@@ -282,10 +288,19 @@ fn paste(home: &Home, a: &Args) -> Result<()> {
             Err(e) => bail!("{}: {e:#}", peer.name),
         }
     };
+    let mut unsaved = None;
+    if let (true, Some(name)) = (a.file, got.text.as_deref().map(note_name)) {
+        let to = Target { home, dest: &dest, replace, expect: None, text: false };
+        match got.save_text(&to, &name) {
+            // The app still has the text, so it can say why and put it on the clipboard instead.
+            Err(e) if a.json => unsaved = Some(format!("{e:#}")),
+            saved => saved?,
+        }
+    }
     if a.json {
         serve::emit(json!({"event": "pasted", "from": peer.name, "via": route.via, "at": route.at, "paths": got.paths,
-            "text": got.text, "bytes": got.bytes, "reused": got.reused, "already": got.already, "replaced": got.replaced}));
-    } else if let Some(t) = got.text {
+            "text": got.text, "bytes": got.bytes, "reused": got.reused, "already": got.already, "replaced": got.replaced, "why": unsaved}));
+    } else if let Some(t) = got.text.filter(|_| !a.file) {
         // Exactly the text, for whatever it's piped to. In a terminal, the prompt that follows needs its own line.
         let mut out = std::io::stdout().lock();
         out.write_all(t.as_bytes())?;

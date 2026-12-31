@@ -43,6 +43,33 @@ pub struct Received {
     pub reused: u64,
 }
 
+impl Received {
+    fn landed(&mut self, l: Landing) {
+        self.paths.push(match l {
+            Landing::New(p) => p,
+            Landing::Already(p) => {
+                self.already += 1;
+                p
+            }
+            Landing::Replaced(p) => {
+                self.replaced += 1;
+                p
+            }
+        });
+    }
+
+    /// Saves text that arrived as a file too, the same way as any other file.
+    pub fn save_text(&mut self, to: &Target, name: &str) -> Result<()> {
+        let Some(text) = &self.text else { return Ok(()) };
+        let name = parts_of(name)?.join(" ");
+        let (staging, bytes) = (Staging::open(to.home, to.dest, None)?, text.len() as u64);
+        fs::write(staging.file(0), text).with_context(|| format!("can't save to {}", to.dest.display()))?;
+        self.landed(land::land(&staging.file(0), to.dest, &name, to.replace, Some(Instant::now() + COMPARE))?);
+        (self.files, self.bytes) = (1, bytes);
+        Ok(())
+    }
+}
+
 type Stamp = (u64, Option<SystemTime>);
 fn stamp(m: &Metadata) -> Stamp {
     (m.len(), m.modified().ok())
@@ -514,17 +541,7 @@ impl Receiving<'_> {
                     land::land(&from, self.to.dest, &name, self.to.replace, look.then_some(until))?
                 }
             };
-            self.got.paths.push(match landed {
-                Landing::New(p) => p,
-                Landing::Already(p) => {
-                    self.got.already += 1;
-                    p
-                }
-                Landing::Replaced(p) => {
-                    self.got.replaced += 1;
-                    p
-                }
-            });
+            self.got.landed(landed);
         }
         staging.done();
         Ok(self.got)

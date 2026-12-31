@@ -360,6 +360,27 @@ check("one that doesn't answer is saved anyway, and its row is how to change it"
 let gone1 = giveAddress(""); wait { farItems().contains { $0.title == "Add Address…" } }
 check("and an address can be taken away", gone1 == "Address removed" && farItems().contains { $0.title == "Add Address…" }, "\(gone1 ?? "-") \(farItems().map(\.title))")
 
+// Pasting with Finder in front, where text becomes a file. Never without: that could press ⌘V in whatever is in front.
+let looking = root.appendingPathComponent("Looking here"); try! FileManager.default.createDirectory(at: looking, withIntermediateDirectories: true)
+let scrap = NSPasteboard(name: .init("fwoop-paste-\(UUID().uuidString)")); var shownThere: [String] = [], theirClip: JSON = [:]
+watching.board = scrap; watching.folderInFront = { looking }; watching.showInFinder = { shownThere = $0.map(\.lastPathComponent) }
+far2.onEvent = { if $0["event"] as? String == "clipboard_wanted", let id = $0["id"] { far2.reply(theirClip.merging(["id": id]) { $1 }) } }
+func pasteThere(_ clip: JSON) -> String { // What the notice says, if there is one.
+    theirClip = clip; shownThere = []; _ = rows(); let i = watchingMenu.items.first { $0.title == "Paste from" }!, n = told.said.count, m = heard2.count
+    NSApp.sendAction(i.action!, to: i.target, from: i); wait(15) { heard2.count > m || told.said.count > n }
+    return told.said.count > n ? "\(told.said.last!): \(told.details.last!)" : ""
+}
+let inLooking = { (n: String) in try? String(contentsOf: looking.appendingPathComponent(n), encoding: .utf8) }
+let first1 = pasteThere(["text": "Groceries\nmilk"])
+check("text pasted into Finder becomes a file there, and is on the clipboard too", first1 == "Groceries.txt: It's on your clipboard too." && inLooking("Groceries.txt") == "Groceries\nmilk" && shownThere == ["Groceries.txt"] && scrap.string(forType: .string) == "Groceries\nmilk", "\(first1) \(shownThere)")
+let second1 = pasteThere(["text": "Groceries\nmilk"])
+check("the same text again says you have it", second1 == "Groceries.txt: You already have it, so there's no second copy. It's on your clipboard too." && (try? FileManager.default.contentsOfDirectory(atPath: looking.path)) == ["Groceries.txt"], second1)
+let third1 = pasteThere(["files": [plain.path]])
+check("files still land there without touching the clipboard", third1 == "" && inLooking("--json") != nil && shownThere == ["--json"] && scrap.string(forType: .string) == "Groceries\nmilk", "\(third1) \(shownThere)")
+chmod(looking.path, 0o500); let fourth1 = pasteThere(["text": "No room"]); chmod(looking.path, 0o700)
+check("if the folder can't be written to, it's on the clipboard, and says why", fourth1.hasPrefix("Couldn't save it here: It's on your clipboard instead. The reason: can't save to ") && shownThere.isEmpty && scrap.string(forType: .string) == "No room" && (try? FileManager.default.contentsOfDirectory(atPath: looking.path).count) == 2, fourth1)
+scrap.releaseGlobally(); far2.onEvent = { _ in }
+
 // Commands from the other computer
 func allowing() -> NSMenuItem { farItems().first { $0.title.hasPrefix("Allow Shell") }! }
 func chooseAllowing() { let i = allowing(); NSApp.sendAction(i.action!, to: i.target, from: i) }

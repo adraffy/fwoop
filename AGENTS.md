@@ -102,6 +102,8 @@ Run all of these after changing `core/`, and check that GitHub's Mac and Windows
 - **No accept dialogs between paired computers.** Pairing is the permission.
 - **Pairing always says what's happening.** The window stays open while it waits, shows success, failure or a
   code running out, and closes itself only after a success. Each result also gets a notification.
+- **Text pasted in Finder or Explorer becomes a file**, because they have nowhere to put it: `fwoop paste --file`, with the
+  folder in front. It goes on the clipboard too, and only there, with the reason, if the folder can't be written to.
 - **Never press ⌘V in the wrong place.** Only in the app the paste was asked from, and only within 5 seconds.
   Everything must still work without the Accessibility permission: it waits on the clipboard.
 - **Gray out only what can't work.** A blocked local network may not matter to a computer that has an address. Shortcuts still
@@ -153,6 +155,8 @@ Run all of these after changing `core/`, and check that GitHub's Mac and Windows
 - Give `App` its own `Updates` when a test chooses Check for Updates. Tests never contact GitHub or open a browser.
 - Give `App` its own `Shell` when a test runs a command, with a home folder of its own, so no window opens and your shell's
   settings aren't used. Only GitHub's Windows run opens a real one.
+- When a test pastes in the Mac `App`, set its `board`, `folderInFront` and `showInFinder`. Without a folder it could press
+  ⌘V in whatever is in front.
 - `FWOOP_TRASH` is a folder to use in place of the Trash. Always set it when a test replaces files.
 - `FWOOP_CODE_SECONDS` makes pairing codes run out sooner, never later. `FWOOP_RETRY_SECONDS` does the same for
   reconnecting, `FWOOP_KEEP_SECONDS` for keeping interrupted transfers and what's waiting, and `FWOOP_LATER_SECONDS` for how

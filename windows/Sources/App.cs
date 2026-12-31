@@ -325,20 +325,24 @@ namespace Fwoop
             var start = Front.Now(fromMenu);
             var folder = Explorer.Folder(start.Window);
             var move = moves.Start("Pasting from " + name);
-            core.Run(new[] { "paste", "--from", name, folder ?? Clip.NewFolder() }, (j, why) =>
+            // Explorer has nowhere to put text, so there it becomes a file.
+            var how = folder == null ? new[] { "paste", "--from", name, "--", Clip.NewFolder() } : new[] { "paste", "--from", name, "--file", "--", folder };
+            core.Run(how, (j, why) =>
             {
                 moves.End(move);
                 if (why != null) { toast.Show("Paste Failed", App.Sentence(why), problem: true); return; }
                 sounds.Play("receive");
                 var files = j.Texts("paths");
+                var text = j.Text("text");
                 if (folder != null && files.Length > 0)
                 {
                     Explorer.Select(files);
-                    if (About(j, files.Length) is string say) toast.Show(Title(files), say, files);
+                    var say = string.Join(" ", new[] { About(j, files.Length), text != null && clip.Write(text) ? "It's on your clipboard too." : null }.Where(s => s != null));
+                    if (say != "") toast.Show(Title(files), say, files);
                     return;
                 }
-                var text = j.Text("text");
                 if (!(text != null ? clip.Write(text) : clip.Write(files))) { toast.Show("Paste Failed", "Another program is using the clipboard. Try again.", files, true); return; }
+                if (j.Text("why") is string unsaved) { toast.Show("Couldn't save it here", $"It's on your clipboard instead. The reason: {unsaved}.", problem: true, seconds: 10); return; }
                 // It's on the clipboard now. Finishes the job if you haven't moved on, or says how to.
                 Front.Finish(start, text != null, pressed =>
                 {
