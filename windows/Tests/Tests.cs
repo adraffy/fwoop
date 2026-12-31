@@ -40,6 +40,15 @@ namespace Fwoop
             }
         }
         static void Pause(double seconds) => Wait(seconds, () => false);
+        /// <summary>Searches use UDP, so a port that's free for TCP may be taken. Windows hands out higher ones than these by itself.</summary>
+        static int FindPort()
+        {
+            for (var random = new Random(); ;)
+            {
+                var n = random.Next(20000, 40000);
+                try { using (new UdpClient(new IPEndPoint(IPAddress.Any, n))) return n; } catch (SocketException) { }
+            }
+        }
         static int FreePort()
         {
             var l = new TcpListener(IPAddress.Loopback, 0);
@@ -135,6 +144,7 @@ namespace Fwoop
             }
         }
 
+        [DllImport("kernel32.dll")] static extern bool FreeConsole();
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CommandLineToArgvW(string line, out int count);
         [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, IntPtr extra);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr size, StringBuilder text);
@@ -150,7 +160,7 @@ namespace Fwoop
             pictures = args.Length > 1 ? Directory.CreateDirectory(args[1]).FullName : null;
             root = Path.Combine(Path.GetTempPath(), "fwoop-app-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             Directory.CreateDirectory(root);
-            find = FreePort();
+            find = FindPort();
             Ui.Start();
             var key = @"Software\Fwoop tests " + Path.GetFileName(root);
             try { Everything(new Settings(key)); }
@@ -327,6 +337,7 @@ namespace Fwoop
             if (Real)
             {
                 File.Delete(ran);
+                FreeConsole(); // The app has none, so PowerShell gets a window of its own. Otherwise it would use this one.
                 var cantOpen = new Shell().Run("Write-Host hello from the other computer\nSet-Content -LiteralPath '" + ran + "' done\nStart-Sleep 4\nexit", "MacBook");
                 Check("it really opens a window", cantOpen == null && Wait(40, () => File.Exists(ran)), cantOpen);
                 Pause(1); Shoot("shell"); Pause(5);

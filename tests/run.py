@@ -4,7 +4,7 @@ Everything lives in a temporary folder, so your own Fwoop, its settings and your
 
 Runs every part at once, then the speed check alone so its numbers are fair.
 Usage: run.py [pair|lan|address|many|later|shell|speed]"""
-import hashlib, json, os, pathlib, queue, re, shutil, socket, subprocess, sys, tempfile, threading, time
+import hashlib, json, os, pathlib, queue, random, re, shutil, socket, subprocess, sys, tempfile, threading, time
 
 WINDOWS = os.name == "nt"
 if WINDOWS and not sys.flags.utf8_mode: # Everything Fwoop reads and prints is UTF-8.
@@ -31,7 +31,15 @@ def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0)); return s.getsockname()[1]
 
-FIND = free_port()
+def find_port():
+    """Searches use UDP, so a port that's free for TCP may be taken. Systems hand out higher ones than these by themselves."""
+    while True:
+        with socket.socket(type=socket.SOCK_DGRAM) as s:
+            n = random.randrange(20000, 40000)
+            try: s.bind(("", n)); return n
+            except OSError: pass
+
+FIND = find_port()
 
 class Computer:
     def __init__(self, name, find=None):
@@ -152,7 +160,7 @@ try:
         def show(c, **env):
             p = subprocess.Popen([BIN, "pair", "--json"], env={**c.env, **env}, stdout=subprocess.PIPE, text=True); procs.append(p)
             return p, json.loads(p.stdout.readline())
-        nobody = subprocess.Popen([BIN, "pair", "--json", "00000-00000"], env={**stranger.env, "FWOOP_FIND_PORT": str(free_port())}, stdout=subprocess.PIPE, text=True)
+        nobody = subprocess.Popen([BIN, "pair", "--json", "00000-00000"], env={**stranger.env, "FWOOP_FIND_PORT": str(find_port())}, stdout=subprocess.PIPE, text=True)
         quick, e = show(stranger, FWOOP_CODE_SECONDS="1")
         check("a code that runs out says so", e["seconds"] == 1 and "ran out" in json.loads(quick.stdout.readline())["message"])
         p, e = show(a); own, e2 = show(b); heard = queue.Queue(); threading.Thread(target=lambda: [heard.put(l) for l in own.stdout], daemon=True).start()
@@ -175,7 +183,7 @@ try:
         check("five wrong tries end the code", [s.get("left") for s in said[:-1]] == [4, 3, 2, 1] and "too many" in said[-1]["message"], str(said[-1]))
 
         # A computer that answers but can't be connected to, as behind a firewall.
-        shut = free_port(); lonely = free_port()
+        shut = free_port(); lonely = find_port()
         def answer():
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR if WINDOWS else socket.SO_REUSEPORT, 1); s.bind(("", lonely))
             s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton("239.255.77.83") + socket.inet_aton("127.0.0.1"))
@@ -233,7 +241,8 @@ try:
         check("and the app hears about that", wait(lambda: {"event": "peers", "added": None} in b.events[n:]))
         many = "cd ~\necho 'héllo' \"$HOME\" && ls | wc -l\n"; r = run_there(many)
         check("then a command arrives exactly as written", r["event"] == "running" and r["to"] == "book" and r["via"] == "LAN" and ran() == [("mini", many)], f"{r} {ran()}")
-        run_there("one\r\ntwo"); check("with the usual line endings", ran()[-1] == ("mini", "one\ntwo"), str(ran()[-1:]))
+        run_there("one\ntwo" if WINDOWS else "one\r\ntwo") # Windows' Python adds the \r itself.
+        check("with the usual line endings", ran()[-1] == ("mini", "one\ntwo"), str(ran()[-1:]))
         n = len(ran()); r = run_there("whoami", b); check("allowing it one way doesn't allow it back", "Allow Shell Commands" in r.get("message", "") and ran(a) == [], str(r))
         pair(b, stranger); r = run_there("whoami", stranger); check("nor for another paired computer", "Allow Shell Commands" in r.get("message", "") and len(ran()) == n, str(r))
         (stranger.home / "peers.json").write_text(json.dumps([{**json.loads((stranger.home / "peers.json").read_text())[0], "commands": True}])); r = run_there("whoami", stranger)
@@ -397,7 +406,7 @@ try:
 
     if PART == "address":
         # b is somewhere that a's searches don't reach.
-        a = Computer("away", find=free_port()); a.serve(); there = f"localhost:{b.port}"
+        a = Computer("away", find=find_port()); a.serve(); there = f"localhost:{b.port}"
         def show(c):
             p = subprocess.Popen([BIN, "pair", "--json"], env=c.env, stdout=subprocess.PIPE, text=True); procs.append(p)
             return p, json.loads(p.stdout.readline())["code"]
