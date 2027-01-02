@@ -44,6 +44,8 @@ for how people use it.
   - `Win.cs`, `Ui.cs`, `Theme.cs`: calls to Windows, timers and shortcuts, and light and dark mode
   - `Tests/Tests.cs`: the app's code against the real core. At GitHub it also uses the real clipboard, keyboard and Explorer.
 - `tests/`: end-to-end tests. `run.py` works on a Mac and on Windows.
+- `docs/protocol.md`: why Fwoop doesn't use croc's protocol, and what to try for computers on different networks. Read it before
+  changing how computers connect.
 - `.github/workflows/tests.yml`: runs everything on a Mac and on Windows after each push that changes code. The Windows
   run keeps the built app and pictures of its windows, as `Fwoop for Windows`.
 
