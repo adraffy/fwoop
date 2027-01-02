@@ -120,6 +120,22 @@ fn user_home() -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("can't find your home folder"))
 }
 
+/// Whether this is your home folder, however it's written. If that can't be told, it might be.
+pub fn is_user_home(dir: &Path) -> bool {
+    let same = || -> Result<bool> {
+        let home = user_home()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let (a, b) = (fs::metadata(dir)?, fs::metadata(home)?);
+            Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+        }
+        #[cfg(not(unix))]
+        Ok(full_path(dir)? == full_path(&home)?)
+    };
+    same().unwrap_or(true)
+}
+
 /// The full path, after following any links. Windows puts `\\?\` in front, which many of its own programs can't open.
 pub fn full_path(p: &Path) -> std::io::Result<PathBuf> {
     let full = fs::canonicalize(p)?;

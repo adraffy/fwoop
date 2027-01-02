@@ -216,6 +216,17 @@ try:
         new = T / "My Files"; new.mkdir(); (T / "one.txt").write_text("first")
         r = b.json("folder", new); a.json("send", T / "one.txt")
         check("a folder you choose is used at once", r["path"] == str(new.resolve()) and (new / "one.txt").read_text() == "first", str(r))
+        # A home folder's hidden files are its settings, so nobody gets to add to them unseen.
+        own = T / "own"; (own / ".config").mkdir(parents=True); (own / ".config/a").write_text("mine"); dots = T / "dots"
+        for n in (".ssh/authorized_keys", ".config/a", "Code/.git/config"): (dots / n).parent.mkdir(parents=True, exist_ok=True); (dots / n).write_text("theirs")
+        c = Computer("homey"); c.env["USERPROFILE" if WINDOWS else "HOME"] = str(own); c.run("folder", own); c.run("replace", "on"); c.serve(); pair(a, c)
+        all_dots = [dots / n for n in (".ssh", ".config", "Code")]; r = a.json("send", "--to", "homey", *all_dots); seen = sorted(p.name for p in own.iterdir())
+        check("hidden things sent to a home folder arrive in plain sight", seen == [".config", "Code", "config", "ssh"] and r["names"] == ["ssh", "config", "Code"], f"{seen} {r}")
+        check("the ones already there aren't touched, and deeper ones stay hidden", (own / ".config/a").read_text() == "mine" and (own / "Code/.git/config").is_file() and tree(c.trash) == {})
+        a.clip = {"files": [str(dots / ".ssh")]}; r = c.json("paste", "--from", "mini", own); a.clip = {}
+        check("but pasting there keeps their names", (own / ".ssh/authorized_keys").is_file(), str(r)[:200])
+        c.stop(); c.run("folder", new); c.events.clear(); c.serve(); r = a.json("send", "--to", "homey", dots / ".config")
+        check("and so does sending to any other folder", (new / ".config/a").is_file(), str(r)[:200]); c.stop()
         r = b.json("folder", T / "missing"); check("a missing folder is refused", r["event"] == "error" and b.json("folder")["path"] == str(new.resolve()), r.get("message"))
 
     if PART == "shell":

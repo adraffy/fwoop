@@ -277,7 +277,7 @@ fn paste(home: &Home, a: &Args) -> Result<()> {
             Err(e) => return Err(retry.gave_up(e, &peer.name, "")),
         };
         let expect = (!retry.id.is_empty()).then(|| retry.id.clone());
-        let to = Target { home, dest: &dest, replace, expect: expect.as_deref(), text: a.text };
+        let to = Target { home, dest: &dest, replace, expect: expect.as_deref(), text: a.text, unhide: false };
         let got = wire::send(&mut c, &Msg::Pull { v: VERSION, again: expect.clone() })
             .and_then(|_| wire::flush(&mut c))
             .and_then(|_| receive(&mut c, &to, &mut |p| retry.hear(p)));
@@ -290,7 +290,7 @@ fn paste(home: &Home, a: &Args) -> Result<()> {
     };
     let mut unsaved = None;
     if let (true, Some(name)) = (a.file, got.text.as_deref().map(note_name)) {
-        let to = Target { home, dest: &dest, replace, expect: None, text: false };
+        let to = Target { home, dest: &dest, replace, expect: None, text: false, unhide: false };
         match got.save_text(&to, &name) {
             // The app still has the text, so it can say why and put it on the clipboard instead.
             Err(e) if a.json => unsaved = Some(format!("{e:#}")),

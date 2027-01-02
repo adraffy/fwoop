@@ -141,6 +141,8 @@ Run all of these after changing `core/`, and check that GitHub's Mac and Windows
 - Treat every received path as hostile: go through `safe_parts`, never follow links, never overwrite.
   Replacing is off unless the receiving computer turned it on, and moves the old one to the Trash first. If that
   fails, both stay. Only whole transfers replace anything.
+- What's sent to someone's home folder loses the dot that hides it (`unhide` in `receive.rs`), because files like
+  `.ssh/authorized_keys` are settings there. Pasting keeps names, because someone at that computer asked for it.
 - Received items stay in a hidden staging folder until the transfer is complete. It's deleted afterwards, except when the
   connection was lost during a transfer of 10 MB or more. Those are listed in `~/.fwoop/unfinished.json` and deleted after
   a week. Only delete folders that pass `is_ours`.

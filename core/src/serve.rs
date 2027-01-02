@@ -320,7 +320,9 @@ fn answer(c: &mut (impl Conn + ?Sized), first: Msg, home: &Home, (from, key): (&
             Msg::Ping { .. } => wire::send(c, &Msg::Pong { name: home.name()?, v: VERSION, host: crate::config::host() }),
             Msg::Push { .. } => {
                 let mut arrival = Arrival { app, from, transfer: String::new(), now: None, last: Instant::now() };
-                let to = Target { home, dest: &home.inbox()?, replace: home.settings()?.replace, expect: None, text: false };
+                let dest = home.inbox()?;
+                let unhide = crate::config::is_user_home(&dest);
+                let to = Target { home, dest: &dest, replace: home.settings()?.replace, expect: None, text: false, unhide };
                 let got = receive(c, &to, &mut |p| arrival.hear(p));
                 arrival.end(&got);
                 let got = got?;

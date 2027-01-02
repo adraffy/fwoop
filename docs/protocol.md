@@ -48,10 +48,10 @@ protections:
 - [overwriting without asking](https://github.com/schollz/croc/security/advisories/GHSA-x89h-7h96-v88f) with a specially named file
 
 We tried the same four tricks between two copies of Fwoop, and none of them worked. Fwoop never creates links, gives a number to
-anything whose name is taken, and keeps its own lists in `~/.fwoop`, away from received files. One related gap is still open. If
-things arrive in your home folder, because you chose it or pasted there, a paired computer can add a `.ssh` folder or another
-hidden file that you don't have yet. With **Replace Existing Files** on, it can also replace one you have. Downloads, the usual
-folder, isn't affected.
+anything whose name is taken, and keeps its own lists in `~/.fwoop`, away from received files. It did show one related
+gap, which is closed in versions after 0.1.4. If you chose your home folder for received files, a paired computer could add a
+`.ssh` folder or another hidden file there. Now those arrive without the dot, so `.ssh` becomes `ssh`. Pasting keeps the name,
+because you asked for it.
 
 ## Reaching computers on other networks
 

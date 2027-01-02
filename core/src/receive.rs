@@ -26,6 +26,8 @@ pub struct Target<'a> {
     pub expect: Option<&'a str>,
     /// Only text will do. Anything else is refused before any of it is saved.
     pub text: bool,
+    /// Takes the dot off hidden names, so nobody can add something like `.ssh` to your home folder unseen.
+    pub unhide: bool,
 }
 
 const NOT_TEXT: &str = "the clipboard there has files or a picture, not text";
@@ -100,6 +102,9 @@ struct Receiving<'a> {
     to: &'a Target<'a>,
     staging: Option<Staging>,
     pieces: Vec<Piece>,
+    /// With `unhide`, what each top name there is called here, and the names that are taken by then.
+    tops: HashMap<String, String>,
+    used: HashSet<String>,
     /// What each top name was compared with, if there was something.
     bases: HashMap<String, PathBuf>,
     listed: bool,
@@ -114,6 +119,8 @@ pub fn receive(c: &mut (impl Conn + ?Sized), to: &Target, progress: &mut dyn FnM
         to,
         staging: None,
         pieces: vec![],
+        tops: HashMap::new(),
+        used: HashSet::new(),
         bases: HashMap::new(),
         listed: false,
         id: String::new(),
@@ -245,7 +252,32 @@ fn dress(p: &Path, item: &Item) {
     }
 }
 
+/// A name without the dots that hide it.
+fn unhidden(name: &str) -> String {
+    let rest = name.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
+    // What's left may be a name that Windows keeps for itself.
+    let safe = safe_parts(rest, cfg!(windows)).and_then(|p| p.into_iter().next());
+    safe.unwrap_or_else(|| "hidden".into())
+}
+
 impl Receiving<'_> {
+    /// Where something goes, as the names of its folders and itself.
+    fn place(&mut self, path: &str) -> Result<Vec<String>> {
+        let mut parts = parts_of(path)?;
+        if self.to.unhide {
+            let top = &parts[0];
+            if !self.tops.contains_key(top) {
+                let plain = if top.starts_with('.') { unhidden(top) } else { top.clone() };
+                // ".notes" and "notes" are still two different things.
+                let free = land::numbered(&plain).find(|n| !self.used.contains(n)).unwrap();
+                self.used.insert(free.clone());
+                self.tops.insert(top.clone(), free);
+            }
+            parts[0] = self.tops[top].clone();
+        }
+        Ok(parts)
+    }
+
     fn tell(&self, progress: &mut dyn FnMut(Progress), checking: bool) {
         let name = self.pieces.first().map_or("", |p| &p.parts[0]);
         progress(Progress { bytes: self.got.bytes, total: self.total, name, id: &self.id, checking });
@@ -279,7 +311,7 @@ impl Receiving<'_> {
     }
 
     fn add(&mut self, item: Item) -> Result<usize> {
-        let parts = parts_of(&item.path)?;
+        let parts = self.place(&item.path)?;
         if self.staging.is_none() {
             self.staging = Some(Staging::open(self.to.home, self.to.dest, None)?);
         }
@@ -310,7 +342,7 @@ impl Receiving<'_> {
         if self.to.expect.is_some_and(|e| e != id) {
             bail!("what's on the clipboard there has changed");
         }
-        let parts = items.iter().map(|i| parts_of(&i.path)).collect::<Result<Vec<_>>>()?;
+        let parts = items.iter().map(|i| self.place(&i.path)).collect::<Result<Vec<_>>>()?;
         self.listed = true;
         self.total = items.iter().fold(0, |sum, i| sum.saturating_add(i.size.unwrap_or(0)));
         let mut staging = Staging::open(self.to.home, self.to.dest, (self.total >= KEEP_FROM).then_some(&*id))?;
@@ -582,6 +614,7 @@ mod tests {
         root: PathBuf,
         dest: PathBuf,
         home: Home,
+        unhide: bool,
     }
     impl Room {
         fn new(name: &str) -> Room {
@@ -590,7 +623,7 @@ mod tests {
             let (dest, home) = (root.join("dest"), Home { dir: root.join("home") });
             fs::create_dir_all(&dest).unwrap();
             fs::create_dir_all(&home.dir).unwrap();
-            Room { root, dest, home }
+            Room { root, dest, home, unhide: false }
         }
         fn write(&self, p: &str, b: &[u8]) -> PathBuf {
             let p = self.root.join(p);
@@ -613,7 +646,7 @@ mod tests {
             let mut heard = vec![];
             std::thread::scope(|s| {
                 let t = s.spawn(move || script(&mut there));
-                let to = Target { home: &self.home, dest: &self.dest, replace, expect: None, text: false };
+                let to = Target { home: &self.home, dest: &self.dest, replace, expect: None, text: false, unhide: self.unhide };
                 let got = receive(&mut here, &to, &mut |p| {
                     if !p.checking {
                         heard.push((p.bytes, p.total, p.name.to_string()))
@@ -765,6 +798,35 @@ mod tests {
         fs::remove_file(trip.join("a")).unwrap();
         r.send(&[&trip], 2, false, ALL).1.unwrap();
         assert!(r.read("Trip/b") == big[..11_000_000] && !r.dest.join("Trip/a").exists() && r.hidden().is_empty());
+    }
+
+    #[test]
+    fn hidden_names_arrive_in_plain_sight_if_asked() {
+        for v in [0, 2] {
+            let mut r = Room::new(&format!("hidden{v}"));
+            r.write(".ssh/keys", b"theirs");
+            r.write(".notes/a", b"1");
+            r.write("notes/a", b"2");
+            r.write("Trip/.git/config", b"inside");
+            r.write(".zshrc", b"theirs");
+            r.write("dest/.zshrc", b"mine");
+            r.write("dest/.ssh/keys", b"mine");
+            let all = [".ssh", ".notes", "notes", "Trip", ".zshrc"].map(|p| r.root.join(p));
+            let all = all.each_ref().map(|p| p.as_path());
+            r.unhide = true;
+            // Replacing is for things with the same name, which these no longer have.
+            let got = r.send(&all, v, true, ALL).1.unwrap();
+            assert_eq!(got.paths, ["ssh", "notes", "notes 2", "Trip", "zshrc"].map(|n| r.dest.join(n)));
+            assert_eq!((got.replaced, r.read(".ssh/keys"), r.read(".zshrc")), (0, b"mine".to_vec(), b"mine".to_vec()));
+            assert_eq!(["ssh/keys", "notes/a", "notes 2/a", "Trip/.git/config"].map(|n| r.read(n)), [&b"theirs"[..], b"1", b"2", b"inside"]);
+            // The ones that are here already are found under the names they got.
+            assert_eq!(r.send(&all, v, false, ALL).1.unwrap().already, 5);
+            r.unhide = false;
+            assert_eq!(r.send(&all[..1], v, false, ALL).1.unwrap().paths, [r.dest.join(".ssh 2")]);
+        }
+        assert_eq!([".ssh", "..x", ". x", "...", ".a.b"].map(unhidden), ["ssh", "x", "x", "hidden", "a.b"]);
+        #[cfg(windows)]
+        assert_eq!(unhidden(".con"), "_con");
     }
 
     #[test]

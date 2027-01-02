@@ -139,6 +139,8 @@ If you had to choose a different port, add it to the address, like `home.example
 - Paired computers can read your clipboard and send you files without asking. Only pair your own.
 - A computer you allow to run commands can do anything you can. This is off for every computer until you turn it on, and off
   again if you forget that computer and pair it once more.
+- If you choose your home folder for received files, hidden ones arrive without the dot that hides them, so `.ssh` becomes
+  `ssh`. That way, nobody can add to your settings there unseen. Things you paste keep their names.
 - When a paired computer sends something, it learns which of those files are already in your folder for received files.
 - Nobody has independently reviewed this code.
 
